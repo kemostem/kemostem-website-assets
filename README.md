@@ -133,3 +133,25 @@ itself last, with a soft glow at the pen tip.
 
 Generator script (reads stem_help_writing.svg-style path data). Constants
 in the script header: `TIME_SCALE` (overall speed), `HOLD_S`, `LEAD`, `BG`.
+
+## writing_reveal.mp4
+
+The requested "written on the image" version: the real logo image starts
+completely covered in black, and the black is erased letter by letter
+(S, then T, then E...) as if someone were writing over it with a glowing
+pen, until the full image stands revealed.
+
+- Resolution: 2022 x 538, 30 fps, ~7.7 s, H.264 (MP4), ~55 KB
+
+## writing_reveal_anim.py
+
+Generator script for the above. The pen path is traced from the actual
+image pixels (glyph segmentation + nearest-neighbor walk), and each pen
+position stamps a soft brush that erases the black cover. Constants at
+the top:
+
+- `WRITE_S` — duration of the writing phase
+- `LIFT_S` — pause between letters (pen lift)
+- `LEAD` / `HOLD_S` — delay before writing / hold on the final image
+- `GRID` — sampling grid for the pen path (smaller = smoother strokes)
+- `BRUSH_R` — erase-brush radius in image pixels
