@@ -98,3 +98,23 @@ The generator for the above. Usage:
     python3 stem_help_assemble.py <image> <output.mp4>
 
 Tune: `ASSEMBLE_S`, `HOLD_S`, `FADE_S`, `STEP` (particle grid), `SEED`.
+
+## handwriting_animation.mp4
+
+A 7.9-second handwriting animation: the logo writes itself, stroke by stroke
+(S, then T, then E...), with a glowing pen cursor at the stroke tip, ending
+with a crisp crossfade to the original image.
+
+- Resolution: 2022 x 538, 30 fps, ~7.9 s, H.264 (MP4), ~340 KB
+- `handwriting_animation_preview.webp` is the looping animated WebP version.
+
+## handwriting_anim.py
+
+Generator script. The pen path is computed by tracing each glyph with a
+greedy nearest-neighbor walk, so the strokes follow the letter shapes.
+Constants at the top:
+
+- `WRITE_S` — target duration of the writing phase
+- `LIFT_S` — pause between letters (pen lift)
+- `GRID` — sampling grid for the pen path (smaller = more detailed strokes)
+- `BRUSH_R` — ink brush radius
