@@ -42,3 +42,24 @@ You can tweak the constants at the top of the file:
 - `FLIGHT` — how long each piece takes to land
 - `HOLD` — how long the finished logo stays on screen
 - `SEED` — changes the random tab shapes and piece order
+
+## zipper_animation.mp4
+
+A 7-second zipper-reveal: the logo starts hidden behind two dark panels with a
+closed metal zipper across the middle. The slider tugs, then travels across,
+peeling the panels apart in a widening wedge that reveals the image, ending on
+the clean full logo.
+
+- Resolution: 2022 x 538, 30 fps, ~7 s, H.264 (MP4)
+- `zipper_animation_preview.webp` is the looping animated WebP version.
+
+Same embed snippets as above (rename the `src` file accordingly).
+
+## zipper_anim.py
+
+Generator script (same dependencies). Constants at the top:
+
+- `UNZIP` — how long the slider takes to travel across
+- `TOTAL` — total duration including the hold on the final image
+- `SPACING`, `TW`, `TH` — zipper tooth size
+- `FLAP` — panel color
