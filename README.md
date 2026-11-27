@@ -82,3 +82,19 @@ Generator script (same dependencies). Constants at the top:
 - `FLIGHT` — how long each particle travels
 - `TOTAL` — total duration including the hold
 - `SEED` — changes the scatter pattern
+
+## stem_help.mp4
+
+A 6-second swarm assembly (script by a friend): bright pixels of the logo
+swarm in from the darkness along curved paths, forming the text, then
+crossfade into the crisp original image.
+
+- Resolution: 1012 x 270 (native), 30 fps, ~6 s, H.264 (MP4)
+
+## stem_help_assemble.py
+
+The generator for the above. Usage:
+
+    python3 stem_help_assemble.py <image> <output.mp4>
+
+Tune: `ASSEMBLE_S`, `HOLD_S`, `FADE_S`, `STEP` (particle grid), `SEED`.
