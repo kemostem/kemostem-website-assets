@@ -1,0 +1,44 @@
+# Website Assets
+
+## puzzle_animation.mp4
+
+A 4.2-second animation of the "STEM HELP!" logo being assembled as a jigsaw
+puzzle. The pieces fly in one by one with a snap-into-place motion and end on
+the seamless completed logo.
+
+- Resolution: 2022 x 538 (2x, retina-friendly)
+- Frame rate: 30 fps
+- Duration: ~4.2 s
+- Codec: H.264 (MP4), web-optimized with faststart
+- Size: ~390 KB
+
+### Using it on your website
+
+```html
+<video autoplay muted loop playsinline width="1011" height="269">
+  <source src="puzzle_animation.mp4" type="video/mp4" />
+</video>
+```
+
+- `muted` is required for `autoplay` to work in all browsers.
+- Remove `loop` if you want it to play once and stop on the completed logo.
+
+`puzzle_animation_preview.webp` is a looping animated WebP version (~270 KB)
+if you prefer a plain image tag:
+
+```html
+<img src="puzzle_animation_preview.webp" width="1011" height="269" alt="STEM HELP!" />
+```
+
+## puzzle_anim.py
+
+The Python script that generated the animation. Requirements:
+`pip install pillow numpy imageio-ffmpeg`
+
+You can tweak the constants at the top of the file:
+
+- `COLS`, `ROWS` — puzzle grid (6 x 2 by default)
+- `STAGGER` — delay between pieces flying in
+- `FLIGHT` — how long each piece takes to land
+- `HOLD` — how long the finished logo stays on screen
+- `SEED` — changes the random tab shapes and piece order
