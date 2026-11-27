@@ -63,3 +63,22 @@ Generator script (same dependencies). Constants at the top:
 - `TOTAL` — total duration including the hold on the final image
 - `SPACING`, `TW`, `TH` — zipper tooth size
 - `FLAP` — panel color
+
+## atoms_animation.mp4
+
+A 7-second formation animation: ~30,000 glowing particle "atoms" drift in from
+the darkness (with motion trails) and snap into a pixel grid, assembling the
+logo. Each particle flashes white as it lands and takes on its true color.
+
+- Resolution: 2016 x 540, 30 fps, ~7 s, H.264 (MP4)
+- `atoms_animation_preview.webp` is the looping animated WebP version.
+
+## atoms_anim.py
+
+Generator script (same dependencies). Constants at the top:
+
+- `STEP` — particle/pixel size (6 px; smaller = more particles, finer detail)
+- `SPREAD` — how spread out the particle arrival times are
+- `FLIGHT` — how long each particle travels
+- `TOTAL` — total duration including the hold
+- `SEED` — changes the scatter pattern
