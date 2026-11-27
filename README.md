@@ -118,3 +118,18 @@ Constants at the top:
 - `LIFT_S` — pause between letters (pen lift)
 - `GRID` — sampling grid for the pen path (smaller = more detailed strokes)
 - `BRUSH_R` — ink brush radius
+
+
+## handdrawn_writing.mp4
+
+The mobile-hero SVG style as a video: the same hand-drawn letter paths
+(chunky blue marker strokes, rounded ends) write themselves letter by
+letter, the red exclamation mark pops in, the little arrow flourish draws
+itself last, with a soft glow at the pen tip.
+
+- Resolution: 2022 x 606, 30 fps, ~5.2 s, H.264 (MP4), tiny (~75 KB)
+
+## handdrawn_anim.py
+
+Generator script (reads stem_help_writing.svg-style path data). Constants
+in the script header: `TIME_SCALE` (overall speed), `HOLD_S`, `LEAD`, `BG`.
