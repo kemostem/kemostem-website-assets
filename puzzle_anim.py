@@ -12,10 +12,10 @@ W, H = 2022, 538
 COLS, ROWS = 6, 2
 PW, PH = W // COLS, H // ROWS
 FPS = 30
-STAGGER = 0.14
-FLIGHT = 0.62
-LEAD = 0.35
-HOLD = 1.5
+STAGGER = 0.28
+FLIGHT = 0.9
+LEAD = 0.5
+HOLD = 2.0
 SEED = 42
 
 M_UNIT = min(PW, PH)
@@ -96,25 +96,21 @@ def build_pieces(img):
             )
             crop_arr = np.asarray(crop).astype(np.float32)
 
-            def make_sprite(with_band):
-                base = crop_arr.copy()
-                if with_band:
-                    eroded = (
-                        np.asarray(mask.filter(ImageFilter.MinFilter(5))).astype(np.float32)
-                        / 255.0
-                    )
-                    band = np.clip(arr - eroded, 0, 1)[..., None]
-                    band_color = np.array([150, 150, 175], dtype=np.float32)
-                    k = band * 0.55
-                    base = base * (1 - k) + band_color * k
-                return Image.fromarray(
-                    np.dstack([base, arr[..., None] * 255]).astype(np.uint8), "RGBA"
-                )
+            eroded = (
+                np.asarray(mask.filter(ImageFilter.MinFilter(5))).astype(np.float32)
+                / 255.0
+            )
+            band = np.clip(arr - eroded, 0, 1)[..., None]
+            band_color = np.array([165, 165, 195], dtype=np.float32)
+            k = band * 0.6
+            crop_arr = crop_arr * (1 - k) + band_color * k
+
+            rgba = np.dstack([crop_arr, arr[..., None] * 255]).astype(np.uint8)
+            piece_img = Image.fromarray(rgba, "RGBA")
 
             pieces.append(
                 {
-                    "img": make_sprite(True),
-                    "clean": make_sprite(False),
+                    "img": piece_img,
                     "target": (c * PW + PW / 2, r * PH + PH / 2),
                 }
             )
@@ -181,25 +177,14 @@ def main():
             y = sy + (ty - sy) * e
             rot = p["rot0"] * (1 - e)
             alpha = min(1.0, t / 0.3)
-            band_fade = 1.0
-            if t >= 1:
-                band_fade = max(0.0, 1.0 - (now - (p["t0"] + FLIGHT)) / 0.35)
-
-            def paste(sprite, weight):
-                if weight <= 0:
-                    return
-                s = sprite
-                if rot != 0:
-                    s = s.rotate(rot, expand=True, resample=Image.BICUBIC)
-                if alpha < 1 or weight < 1:
-                    aw = alpha * weight
-                    a = s.getchannel("A").point(lambda v: int(v * aw))
-                    s = s.copy()
-                    s.putalpha(a)
-                frame.paste(s, (int(x - s.width / 2), int(y - s.height / 2)), s)
-
-            paste(p["clean"], 1.0)
-            paste(p["img"], band_fade)
+            sprite = p["img"]
+            if rot != 0:
+                sprite = sprite.rotate(rot, expand=True, resample=Image.BICUBIC)
+            if alpha < 1:
+                a = sprite.getchannel("A").point(lambda v: int(v * alpha))
+                sprite = sprite.copy()
+                sprite.putalpha(a)
+            frame.paste(sprite, (int(x - sprite.width / 2), int(y - sprite.height / 2)), sprite)
         writer.send(np.asarray(frame))
     writer.close()
     print("done", n_frames, "frames ->", OUT)

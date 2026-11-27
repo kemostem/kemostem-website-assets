@@ -2,13 +2,13 @@
 
 ## puzzle_animation.mp4
 
-A 4.2-second animation of the "STEM HELP!" logo being assembled as a jigsaw
+A 6.8-second animation of the "STEM HELP!" logo being assembled as a jigsaw
 puzzle. The pieces fly in one by one with a snap-into-place motion and end on
 the seamless completed logo.
 
 - Resolution: 2022 x 538 (2x, retina-friendly)
 - Frame rate: 30 fps
-- Duration: ~4.2 s
+- Duration: ~6.8 s
 - Codec: H.264 (MP4), web-optimized with faststart
 - Size: ~390 KB
 
