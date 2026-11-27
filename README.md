@@ -45,12 +45,12 @@ You can tweak the constants at the top of the file:
 
 ## zipper_animation.mp4
 
-A 7-second zipper-reveal: the logo starts hidden behind two dark panels with a
+A 7.4-second zipper-reveal with a large jacket-style handle: the logo starts hidden behind two dark panels with a
 closed metal zipper across the middle. The slider tugs, then travels across,
 peeling the panels apart in a widening wedge that reveals the image, ending on
 the clean full logo.
 
-- Resolution: 2022 x 538, 30 fps, ~7 s, H.264 (MP4)
+- Resolution: 2022 x 538, 30 fps, ~7.4 s, H.264 (MP4)
 - `zipper_animation_preview.webp` is the looping animated WebP version.
 
 Same embed snippets as above (rename the `src` file accordingly).
