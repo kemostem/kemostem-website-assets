@@ -1,0 +1,18 @@
+{
+  "model": "qwen2.5-coder:3b",
+  "ollama_url": "http://localhost:11434",
+  "max_tool_rounds": 8,
+  "workdir": ".",
+  "web_port": 7860,
+  "blocked_commands": [
+    "rm -rf /",
+    "rm -rf ~",
+    "mkfs",
+    "dd if=",
+    ":(){",
+    "shutdown",
+    "reboot",
+    "chmod -R 777 /",
+    "> /dev/sda"
+  ]
+}
