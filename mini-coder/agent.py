@@ -19,6 +19,7 @@ DEFAULTS = {
     "max_response_tokens": 4096,  # stops runaway generations
     "restrict_writes_to_workdir": True,
     "rules_file": "RULES.md",     # coding rules injected into the system prompt; set to "" to disable
+    "memory_prompt_chars": 1500,  # newest long-term notes placed in the system prompt (0 = off)
     "blocked_commands": [],
 }
 
@@ -31,7 +32,10 @@ LIMIT_REPLY = "I hit my tool-use limit for this turn. Ask me to continue if you 
 DUPLICATE_NOTE = ("You already ran this exact call and its result is above. "
                   "Use that result instead of repeating the call.")
 SUMMARY_TAG = "[Summary of earlier conversation]"
+KEEP_FRACTION = 0.55            # compact down to about this share of the budget (avoids re-compacting every turn)
+HARD_CAP_FACTOR = 3             # if summarizing keeps failing, stored history is trimmed beyond this many budgets
 SUMMARY_ALLOWANCE_CHARS = 2000  # headroom left when compacting, for the summary itself
+SUMMARY_KEEP_CHARS = 2500       # an earlier summary is passed on almost whole when re-summarized
 SUMMARY_SYSTEM = ("You compress old conversation history. Write a dense summary of the "
                   "facts, decisions, file paths, and unfinished work it contains. Maximum "
                   "200 words. Plain text, no preamble.")
@@ -65,7 +69,7 @@ def load_rules(config):
     return text
 
 
-def build_system_prompt(workdir, rules=""):
+def build_system_prompt(workdir, rules="", notes=""):
     prompt = f"""You are a coding assistant running locally on the user's computer.
 Working directory: {workdir} (relative paths resolve here).
 
@@ -85,6 +89,9 @@ Memory:
 - A conversation may begin with a message starting with "[Summary of earlier
   conversation]" — treat it as reliable context, not as a request.
 """
+    if notes:
+        prompt += ("\nLong-term notes saved so far (newest last; use recall to search older ones):\n"
+                   + notes + "\n")
     if rules:
         prompt += "\n" + rules + "\n"
     return prompt
@@ -184,18 +191,20 @@ def _size(m):
 
 class Agent:
     def __init__(self, config, ask_permission=None, on_delta=None, on_tool=None,
-                 on_stats=None, allow_commands=True, allow_writes=True):
+                 on_stats=None, allow_commands=True, allow_writes=True, on_status=None):
         self.config = {**DEFAULTS, **config}
         self.ask_permission = ask_permission or (lambda _desc: True)
         self.on_delta = on_delta
         self.on_tool = on_tool
         self.on_stats = on_stats
+        self.on_status = on_status
         self.allow_commands = allow_commands
         self.allow_writes = allow_writes
         self.max_rounds = self.config["max_tool_rounds"]
         self.num_ctx = int(self.config["num_ctx"])
+        notes = toolmod.recent_notes(self.config["workdir"], int(self.config["memory_prompt_chars"] or 0))
         self.system_prompt = build_system_prompt(
-            os.path.abspath(self.config["workdir"]), load_rules(self.config))
+            os.path.abspath(self.config["workdir"]), load_rules(self.config), notes)
         schema_chars = len(json.dumps(toolmod.schemas()))
         self.budget_chars = (int(self.num_ctx * CHARS_PER_TOKEN)
                              - int(RESERVE_TOKENS * CHARS_PER_TOKEN) - schema_chars)
@@ -253,7 +262,8 @@ class Agent:
             if role == "tool":
                 content = content[:300]
             if str(content).strip():
-                convo.append(f"{role}: {str(content)[:600]}")
+                keep = SUMMARY_KEEP_CHARS if str(content).startswith(SUMMARY_TAG) else 600
+                convo.append(f"{role}: {str(content)[:keep]}")
         text = "\n".join(convo)[:20000]
         if not text.strip():
             return ""
@@ -273,27 +283,55 @@ class Agent:
         except (requests.RequestException, ValueError):
             return ""
 
+    def _status(self, text):
+        if self.on_status:
+            self.on_status(text)
+
     def _compact_history(self, history):
-        """If the prompt (system + history) is over budget, replace the oldest turns
-        with a summary message so old context is compressed, not silently dropped."""
+        """Keep the stored conversation inside the context budget.
+
+        1. Shorten old tool outputs (they are most of the bulk) - cheap, no model call.
+        2. Still too big: replace the oldest whole turns with a model-written summary, keeping as
+           many recent turns as fit in KEEP_FRACTION of the budget so we do not re-compact next turn.
+        If the summary call fails nothing is thrown away (the per-call _fit still protects the
+        prompt); stored history is only trimmed once it is far beyond the budget.
+        """
         if not history:
             return
         sys_size = _size({"content": self.system_prompt})
         sizes = [_size(m) for m in history]
-        total = sum(sizes)
-        if total + sys_size <= self.budget_chars:
+        if sum(sizes) + sys_size <= self.budget_chars:
             return
         user_idx = [i for i, m in enumerate(history) if m.get("role") == "user"]
-        keep_from = user_idx[-1] if user_idx else len(history)
+        last_user = user_idx[-1] if user_idx else len(history)
+
+        # step 1: shorten tool outputs from earlier turns, in place
+        for i in range(last_user):
+            m = history[i]
+            if m.get("role") == "tool" and len(m.get("content") or "") > SHRUNK_TOOL_CHARS:
+                m["content"] = m["content"][:SHRUNK_TOOL_CHARS] + "\n... (old output shortened)"
+                sizes[i] = _size(m)
+        if sum(sizes) + sys_size <= self.budget_chars:
+            return
+
+        # step 2: summarize the oldest turns, keeping recent whole turns
+        target = int(self.budget_chars * KEEP_FRACTION) - SUMMARY_ALLOWANCE_CHARS
+        keep_from = last_user
         running = sum(sizes[keep_from:])
-        while keep_from > 0 and running + sys_size > self.budget_chars - SUMMARY_ALLOWANCE_CHARS:
+        while keep_from > 0 and running + sizes[keep_from - 1] + sys_size <= target:
             keep_from -= 1
             running += sizes[keep_from]
+        while keep_from < last_user and history[keep_from].get("role") != "user":
+            keep_from += 1  # never start the kept history in the middle of a tool exchange
         dropped = history[:keep_from]
         if not dropped:
             return  # the current turn alone is over budget; _fit will shave it
-        summary = self._summarize(dropped) or SUMMARY_FALLBACK
-        history[:] = [{"role": "user", "content": f"{SUMMARY_TAG}\n{summary}"}] + history[keep_from:]
+        self._status("Compacting older conversation...")
+        summary = self._summarize(dropped)
+        if summary:
+            history[:] = [{"role": "user", "content": f"{SUMMARY_TAG}\n{summary}"}] + history[keep_from:]
+        elif sum(sizes) + sys_size > self.budget_chars * HARD_CAP_FACTOR:
+            history[:] = [{"role": "user", "content": f"{SUMMARY_TAG}\n{SUMMARY_FALLBACK}"}] + history[keep_from:]
 
     # ---- keep the prompt inside the context window (also keeps CPU prompt processing fast)
 

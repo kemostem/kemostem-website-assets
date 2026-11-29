@@ -317,10 +317,12 @@ class AgentTests(unittest.TestCase):
         self.assertLessEqual(len(text), 100)
         self.assertIn("rules truncated", text)
 
-    def compacting_agent(self, history, target_budget=13000):
-        probe = self.make(num_ctx=16384)
+    def compacting_agent(self, extra=4500, **cfg):
+        """An agent whose budget leaves only `extra` chars of room beyond its own system prompt."""
+        probe = self.make(num_ctx=16384, **cfg)
+        sys_size = A._size({"content": probe.system_prompt})
         schema = 16384 * 3 - 3600 - probe.budget_chars
-        return self.make(num_ctx=max(1, (target_budget + 3600 + schema + 2) // 3))
+        return self.make(num_ctx=max(1, (sys_size + extra + 3600 + schema + 2) // 3), **cfg)
 
     def test_compaction_replaces_old_turns_with_a_model_summary(self):
         filler = "x" * 3000
@@ -329,7 +331,7 @@ class AgentTests(unittest.TestCase):
                    {"role": "user", "content": "what did I just say?"}]
         self.fake.script = [text_reply("User asked a first question about x."),
                             text_reply("You asked: what did I just say?")]
-        agent = self.compacting_agent(history)
+        agent = self.compacting_agent()
         reply, new = agent.chat(history)
         # first request was the summarizer (no tools), second was the real call
         self.assertNotIn("tools", self.fake.requests[0])
@@ -343,16 +345,69 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(history[0]["content"].splitlines()[0], A.SUMMARY_TAG)
         self.assertEqual(history[-1]["content"], "what did I just say?")
 
+    def test_compaction_keeps_recent_turns_whole(self):
+        # regression: the keep-loop used to be inverted and kept ONLY the newest message
+        history = []
+        for i in range(30):
+            history += [{"role": "user", "content": f"question {i} " + "q" * 400},
+                        {"role": "assistant", "content": f"answer {i} " + "a" * 400}]
+        history.append({"role": "user", "content": "newest"})
+        agent = self.compacting_agent(extra=20000)
+        agent._summarize = lambda dropped: "SUMMARY"
+        agent._compact_history(history)
+        texts = [m["content"] for m in history]
+        self.assertTrue(texts[0].startswith(A.SUMMARY_TAG))
+        self.assertGreater(len(history), 4)                       # recent turns survived
+        self.assertTrue(any(t.startswith("answer 29") for t in texts))
+        self.assertFalse(any(t.startswith("question 0") for t in texts))
+        self.assertEqual(history[1]["role"], "user")              # never starts mid-exchange
+        self.assertEqual(texts[-1], "newest")
+
+    def test_old_tool_outputs_are_shortened_before_any_summary_call(self):
+        history = [{"role": "user", "content": "look"}]
+        for _ in range(3):
+            history += [{"role": "assistant", "content": "", "tool_calls": [
+                            {"function": {"name": "read_file", "arguments": {"path": "a"}}}]},
+                        {"role": "tool", "tool_name": "read_file", "content": "z" * 3900}]
+        history += [{"role": "assistant", "content": "done"}, {"role": "user", "content": "next"}]
+        agent = self.compacting_agent(extra=9000)
+        calls = []
+        agent._summarize = lambda d: calls.append(d) or "S"
+        agent._compact_history(history)
+        self.assertEqual(calls, [])                               # shrinking was enough
+        self.assertTrue(all(len(m["content"]) < 400 for m in history if m["role"] == "tool"))
+
     def test_compaction_falls_back_when_summarizer_fails(self):
         filler = "x" * 3000
         self.fake.script = [error_reply(500, {"error": "boom"}), text_reply("ok")]
         history = [{"role": "user", "content": "old " + filler},
                    {"role": "assistant", "content": "old answer " + filler},
                    {"role": "user", "content": "current question " + filler}]
-        agent = self.compacting_agent(history)
-        agent.chat(history)
+        agent = self.compacting_agent()
+        reply, _ = agent.chat(history)
+        self.assertEqual(reply, "ok")
+        # a failed summary must NOT erase stored history (the prompt is still trimmed per call)
+        self.assertTrue(history[0]["content"].startswith("old "))
+        self.assertEqual(len(history), 3)
+
+    def test_history_far_beyond_budget_is_trimmed_even_if_summary_fails(self):
+        history = []
+        for i in range(30):
+            history += [{"role": "user", "content": f"q{i} " + "x" * 3000},
+                        {"role": "assistant", "content": "a" * 3000}]
+        history.append({"role": "user", "content": "now"})
+        agent = self.compacting_agent(extra=4500)
+        agent._summarize = lambda d: ""
+        agent._compact_history(history)
         self.assertIn("details are lost", history[0]["content"])
-        self.assertIn("current question", history[-1]["content"])
+        self.assertEqual(history[-1]["content"], "now")
+
+    def test_long_term_notes_are_placed_in_the_system_prompt(self):
+        os.makedirs(os.path.join(self.d, "memory"))
+        with open(os.path.join(self.d, "memory", "NOTES.md"), "w", encoding="utf-8") as fh:
+            fh.write("- [2026-01-01 10:00] user prefers tabs\n")
+        self.assertIn("user prefers tabs", self.make().system_prompt)
+        self.assertNotIn("user prefers tabs", self.make(memory_prompt_chars=0).system_prompt)
 
     def test_small_history_is_never_compacted(self):
         agent = self.make(num_ctx=16384)
