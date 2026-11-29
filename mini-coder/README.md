@@ -76,7 +76,10 @@ Four layers, all on your disk:
    `memory/NOTES.md` in the working folder: preferences, decisions, gotchas.
    Unlimited size, survives restarts, and you can edit the file yourself. The newest
    notes are put in the system prompt automatically; `recall` with a query searches
-   all of them, best match first (filler words ignored). Duplicate notes are skipped.
+   all of them, best match first (filler words ignored, topic words weigh most).
+   Duplicate notes are skipped. Long files are memorized **in sections** — the agent
+   saves one note per chunk with its line range — and `recall` returns the exact
+   range to read, so a follow-up task reads one section instead of the whole file.
 4. **Session persistence** — conversations are saved automatically
    (CLI: `.mini-coder/history.json` in the project folder; web UI:
    `.mini-coder/sessions.json`) and resume on restart. `/reset` or "New chat"

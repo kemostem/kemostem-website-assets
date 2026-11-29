@@ -50,6 +50,51 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(T.dispatch("recall", {}, T.ToolContext(workdir=os.path.join(self.d, "empty"))),
                          "(memory is empty)")
 
+    def test_remember_section_notes_store_topic_and_range(self):
+        T.dispatch("remember", {"note": "Table rows render from DATA array; id ao-tbl",
+                                "topic": "uploads/index.html", "lines": "120-240"},
+                   ctx_for(self.d))
+        T.dispatch("remember", {"note": "Uses maven; run mvn test", "topic": "java build"},
+                   ctx_for(self.d))
+        raw = self.read(os.path.join("memory", "NOTES.md"))
+        self.assertIn("[uploads/index.html · lines 120-240]", raw)
+        self.assertIn("[java build]", raw)
+        out = T.dispatch("recall", {"query": "index.html table"}, ctx_for(self.d))
+        self.assertIn("lines 120-240", out)
+        self.assertIn("read_file uploads/index.html start_line=120 end_line=240", out)
+        self.assertIn("Uses maven", T.dispatch("recall", {"query": "java build"}, ctx_for(self.d)))
+
+    def test_recall_ranks_topic_match_above_body_only(self):
+        T.dispatch("remember", {"note": "mentions java once in passing"}, ctx_for(self.d))
+        T.dispatch("remember", {"note": "compiled with javac, jar output in build/",
+                                "topic": "java build"}, ctx_for(self.d))
+        out = T.dispatch("recall", {"query": "java"}, ctx_for(self.d))
+        self.assertLess(out.index("java build"), out.index("mentions java"))
+
+    def test_remember_ignores_invalid_line_range(self):
+        out = T.dispatch("remember", {"note": "plain note here", "lines": "abc"}, ctx_for(self.d))
+        self.assertIn("Remembered", out)
+        out = T.dispatch("remember", {"note": "reversed range", "lines": "300-100"}, ctx_for(self.d))
+        self.assertIn("Remembered", out)
+        raw = self.read(os.path.join("memory", "NOTES.md"))
+        self.assertNotIn("lines", raw.replace("reversed range", ""))
+
+    def test_old_flat_notes_still_recall(self):
+        self.write(os.path.join("memory", "NOTES.md"),
+                   "- [2026-11-29 07:31] old flat note about port 8004\n")
+        out = T.dispatch("recall", {"query": "port 8004"}, ctx_for(self.d))
+        self.assertIn("old flat note about port 8004", out)
+        self.assertIn("- ", out)   # rendered without a topic prefix
+
+    def test_recall_groups_same_topic_notes_together(self):
+        for i, (start, end) in enumerate([("1", "100"), ("101", "200"), ("201", "300")]):
+            T.dispatch("remember", {"note": f"section {i} of the ui file: widget {i}",
+                                    "topic": "ui.js", "lines": f"{start}-{end}"},
+                       ctx_for(self.d))
+        out = T.dispatch("recall", {"query": "ui widget"}, ctx_for(self.d))
+        lines = [l for l in out.split("\n") if l.startswith("ui.js")]
+        self.assertEqual(3, len(lines))
+
     def test_remember_skips_exact_duplicates(self):
         T.dispatch("remember", {"note": "Use port 8080"}, ctx_for(self.d))
         self.assertIn("Already remembered", T.dispatch("remember", {"note": "use PORT 8080"}, ctx_for(self.d)))

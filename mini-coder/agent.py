@@ -83,8 +83,13 @@ Rules:
 
 Memory:
 - You have long-term memory in the working folder: remember saves durable facts
-  (user preferences, decisions, gotchas); recall reads them back.
-- At the start of a substantive task, use recall to check for relevant past notes.
+  (user preferences, decisions, gotchas); recall searches them, best match first.
+- At the start of a substantive task, recall the task's topic first, then read only
+  the noted line ranges instead of whole files.
+- When reading a long file in chunks (read_file start_line/end_line), call remember
+  after each chunk with topic=<file path> and lines=<start>-<end>: one dense line
+  about that section (key functions, ids, behaviours). Never one vague note for a
+  whole file.
 - When the user states a preference or makes a decision worth keeping, use remember.
 - A conversation may begin with a message starting with "[Summary of earlier
   conversation]" — treat it as reliable context, not as a request.
