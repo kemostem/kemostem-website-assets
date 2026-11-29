@@ -130,6 +130,52 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(len(files), 5)
         self.assertFalse(any(".." in f or "/" in f for f in files))
 
+    def test_small_attachment_is_inlined_and_big_one_gets_a_reading_hint(self):
+        self.fake.script = [text_reply("ok")]
+        big = "\n".join(f"line {i}" for i in range(2000))
+        events(self.post(message="look", attachments=[{"name": "s.txt", "content": "tiny body"},
+                                                      {"name": "big.log", "content": big}]))
+        msg = [m for m in server.SESSIONS["s1"] if m["role"] == "user"][0]["content"]
+        self.assertIn("tiny body", msg)                       # no tool round needed for small files
+        self.assertNotIn("line 1999", msg)                    # big file is not pasted in
+        self.assertIn("2000 lines", msg)
+        self.assertIn("start_line", msg)
+
+    def test_same_name_twice_in_one_request_does_not_overwrite(self):
+        self.fake.script = [text_reply("ok")]
+        events(self.post(message="x", attachments=[{"name": "a.txt", "content": "first"},
+                                                   {"name": "a.txt", "content": "second"}]))
+        updir = os.path.join(self.d, "uploads")
+        texts = sorted(open(os.path.join(updir, f), encoding="utf-8").read() for f in os.listdir(updir))
+        self.assertEqual(texts, ["first", "second"])
+
+    def test_rejected_request_saves_no_files(self):
+        lock = server._lock_for("busy")
+        lock.acquire()
+        try:
+            evs = events(self.post(sid="busy", attachments=[{"name": "a.txt", "content": "hello"}]))
+        finally:
+            lock.release()
+        self.assertIn("Still working", evs[0]["text"])
+        self.assertFalse(os.path.exists(os.path.join(self.d, "uploads")))
+        self.assertFalse(server.SESSIONS.get("busy"))
+
+    def test_session_file_is_written_atomically_and_survives_a_save_error(self):
+        self.fake.script = [text_reply("fine")]
+        evs = events(self.post())
+        self.assertEqual(evs[-1]["type"], "done")
+        self.assertFalse(os.path.exists(server._sessions_path() + ".tmp"))
+        # a failing save must not pop the reply from history or turn the answer into an error
+        self.fake.script = [text_reply("again")]
+        with mock.patch.object(server.json, "dump", side_effect=TypeError("boom")):
+            evs = events(self.post())
+        self.assertEqual(evs[-1], {"type": "done", "text": "again"})
+        self.assertEqual(server.SESSIONS["s1"][-1]["content"], "again")
+
+    def test_oversized_request_is_refused_with_a_message(self):
+        resp = self.client.post("/api/chat", data=b"x" * (9 * 1024 * 1024), content_type="application/json")
+        self.assertIn("too large", events(resp)[0]["text"])
+
     def test_sessions_persist_across_restart(self):
         self.fake.script = [text_reply("remembered")]
         events(self.post())
@@ -146,7 +192,7 @@ class ServerTests(unittest.TestCase):
         server.load_sessions()
         self.assertNotIn("s1", server.SESSIONS)
 
-    def test_attachments_are_saved_and_mentioned(self):
+    def test_reset_endpoint_clears_session(self):
         self.fake.script = [text_reply("x")]
         self.post()
         self.assertTrue(server.SESSIONS["s1"])

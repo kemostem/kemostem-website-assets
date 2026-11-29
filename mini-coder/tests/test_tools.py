@@ -50,6 +50,32 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(T.dispatch("recall", {}, T.ToolContext(workdir=os.path.join(self.d, "empty"))),
                          "(memory is empty)")
 
+    def test_remember_skips_exact_duplicates(self):
+        T.dispatch("remember", {"note": "Use port 8080"}, ctx_for(self.d))
+        self.assertIn("Already remembered", T.dispatch("remember", {"note": "use PORT 8080"}, ctx_for(self.d)))
+        with open(os.path.join(self.d, "memory", "NOTES.md"), encoding="utf-8") as fh:
+            self.assertEqual(len(fh.readlines()), 1)
+
+    def test_recall_finds_the_specific_note_among_hundreds(self):
+        # regression: any-word matching + 'last 300' + clipping used to lose the exact match
+        os.makedirs(os.path.join(self.d, "memory"))
+        with open(os.path.join(self.d, "memory", "NOTES.md"), "w", encoding="utf-8") as fh:
+            for i in range(400):
+                fh.write(f"- [2026-11-02 10:00] note {i}: project uses port {8000 + i} and the cache layer\n")
+        out = T.dispatch("recall", {"query": "how do I find the port 8004"}, ctx_for(self.d))
+        self.assertIn("port 8004 ", out)
+        self.assertLess(len(out), T.MAX_OUTPUT + 50)
+        self.assertEqual(out.splitlines()[1].count("8004"), 1)    # best match is listed first
+        every = T.dispatch("recall", {}, ctx_for(self.d))
+        self.assertIn("note 399", every)                           # newest notes, not a clipped middle
+        self.assertIn("400 notes total", every)
+
+    def test_recall_ignores_filler_and_matches_plurals_and_short_words(self):
+        T.dispatch("remember", {"note": "The UI uses dark theme"}, ctx_for(self.d))
+        T.dispatch("remember", {"note": "tests run with unittest"}, ctx_for(self.d))
+        self.assertIn("dark theme", T.dispatch("recall", {"query": "ui"}, ctx_for(self.d)))
+        self.assertIn("unittest", T.dispatch("recall", {"query": "how do the test commands work"}, ctx_for(self.d)))
+
     def test_remember_is_never_empty_and_caps_line_length(self):
         self.assertEqual(T.dispatch("remember", {"note": "   "}, ctx_for(self.d)), "Nothing to remember.")
         T.dispatch("remember", {"note": "y" * 2000}, ctx_for(self.d))

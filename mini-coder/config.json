@@ -19,5 +19,6 @@
     "reboot",
     "chmod -R 777 /",
     "> /dev/sda"
-  ]
+  ],
+  "memory_prompt_chars": 1500
 }

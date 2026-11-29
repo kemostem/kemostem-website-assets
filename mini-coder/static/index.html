@@ -191,6 +191,8 @@ async function send() {
         } else if (ev.type === 'tool') {
           assistant = null;                        // next text goes in a fresh bubble after the tool chip
           addMsg('tool', '\u{1F527} ' + ev.name + ' ' + ev.args);
+        } else if (ev.type === 'status') {
+          statsEl.textContent = ev.text;
         } else if (ev.type === 'stats') {
           if (ev.gen_tps) statsEl.textContent = ev.gen_tps + ' tok/s';
         } else if (ev.type === 'done') {

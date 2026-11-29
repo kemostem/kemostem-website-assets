@@ -51,10 +51,11 @@ for much faster replies (leave it out for models that don't support thinking).
 | Key | Default | What it does |
 |---|---|---|
 | `model` | `qwen2.5-coder:3b` | Which Ollama model to use |
-| `num_ctx` | `8192` | Context window in tokens. Bigger remembers more but is slower and uses more RAM. Ollama's own default is small and silently cuts off long prompts. |
+| `num_ctx` | `16384` | Context window in tokens. Bigger remembers more but is slower and uses more RAM. Ollama's own default is small and silently cuts off long prompts. |
 | `keep_alive` | `"30m"` | How long Ollama keeps the model loaded after a reply. Ollama's default of 5 min means a slow reload after a break. |
 | `temperature` | `0.2` | Lower = more reliable tool calls and code |
 | `max_response_tokens` | `4096` | Stops runaway/repeating generations |
+| `memory_prompt_chars` | `1500` | How much of the newest long-term notes is placed in the system prompt automatically (0 = off). |
 | `max_tool_rounds` | `8` | Max tool calls chained in one turn |
 | `workdir` | `"."` | Folder the web UI works in |
 | `restrict_writes_to_workdir` | `true` | Refuse writes/edits outside the working folder |
@@ -73,7 +74,9 @@ Four layers, all on your disk:
    conversation, instead of silently forgetting them.
 3. **Long-term memory** (`remember` / `recall` tools) — durable notes saved to
    `memory/NOTES.md` in the working folder: preferences, decisions, gotchas.
-   Unlimited size, survives restarts, and you can edit the file yourself.
+   Unlimited size, survives restarts, and you can edit the file yourself. The newest
+   notes are put in the system prompt automatically; `recall` with a query searches
+   all of them, best match first (filler words ignored). Duplicate notes are skipped.
 4. **Session persistence** — conversations are saved automatically
    (CLI: `.mini-coder/history.json` in the project folder; web UI:
    `.mini-coder/sessions.json`) and resume on restart. `/reset` or "New chat"
@@ -93,7 +96,7 @@ change the rules; set `"rules_file": ""` in `config.json` to turn them off.
 
 Click the 📎 button (or drag files onto the chat) to attach up to 5 text files per
 message. They are saved to `uploads/` inside the working folder and the assistant
-is told where they are, then reads them with its own `read_file` tool. Raw paste of
+is told where they are. Small files (under ~4 KB) are pasted straight into the message; bigger ones are read in pieces with `read_file`/`search_code` (the model is told the line count). Raw paste of
 text straight into the message box works too — the assistant just sees it in the
 message.
 
@@ -121,7 +124,9 @@ message.
 
 ## How it stays fast and accurate
 
-- The prompt is kept inside the context window: old tool outputs are shortened first, then the oldest turns are dropped, so long chats never silently overflow.
+- The prompt is kept inside the context window: old tool outputs are shortened first (no model call), then the oldest turns are summarized while recent turns stay word-for-word. If a summary ever fails, nothing is erased.
+- Compaction brings the chat down to ~55% of the window, so it does not re-run every turn. The web UI shows "Compacting older conversation..." while it happens.
+- `RULES.md` is deliberately short: every character of it is re-read by the model on a cold start.
 - Tool results go back to the model as plain text (no JSON wrapper), which saves tokens and is easier for small models to read.
 - Small models sometimes print a tool call as text instead of using the tool API. That is detected and run as a real tool call, and the raw JSON is never shown to you.
 - The same read-only call can't be repeated in a loop; the model is told to use the earlier result.
@@ -173,4 +178,4 @@ python cli.py C:\path\to\project     # or: python server.py
 - `tools.py` - tool schemas + implementations (extend here)
 - `cli.py` / `server.py` + `static/index.html` - the two interfaces
 - `config.json` - model, speed/quality settings, safety settings
-- `tests/` - fake Ollama + test suite
+- `tests/` - fake Ollama (`tests/fake_ollama.py`) + test suite

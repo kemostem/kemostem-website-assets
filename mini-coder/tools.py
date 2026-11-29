@@ -26,7 +26,6 @@ WRITES_DISABLED = "File changes are disabled for this session."
 MEMORY_DIRNAME = "memory"
 MEMORY_FILENAME = "NOTES.md"
 MEMORY_LINE_MAX = 500
-MEMORY_MAX_LINES = 300
 
 
 class ToolContext:
@@ -220,33 +219,104 @@ def _memory_path(ctx):
     return os.path.join(ctx.workdir, MEMORY_DIRNAME, MEMORY_FILENAME)
 
 
+STOPWORDS = {
+    "the", "and", "for", "are", "but", "not", "you", "all", "any", "can", "had", "her", "was", "one",
+    "our", "out", "has", "his", "how", "its", "who", "did", "get", "got", "let", "may", "new", "now",
+    "see", "way", "what", "when", "where", "which", "why", "with", "that", "this", "these", "those",
+    "from", "have", "into", "does", "should", "would", "could", "about", "there", "their", "then",
+    "than", "them", "will", "your", "run", "use", "using", "please", "note", "notes", "remember",
+}
+RECALL_TOP = 12          # notes returned for a query
+RECALL_RECENT = 40       # notes returned when no (useful) query is given
+
+
+def _read_notes(ctx_or_workdir):
+    workdir = getattr(ctx_or_workdir, "workdir", ctx_or_workdir)
+    path = os.path.join(os.path.abspath(workdir), MEMORY_DIRNAME, MEMORY_FILENAME)
+    if not os.path.isfile(path):
+        return []
+    with open(path, encoding="utf-8", errors="ignore") as fh:
+        return [l.rstrip("\n") for l in fh if l.strip()]
+
+
+def _note_text(line):
+    """Strip the '- [timestamp] ' prefix so duplicates and matches ignore it."""
+    return re.sub(r"^- \[[^\]]*\]\s*", "", line).strip()
+
+
 def _remember(ctx, note):
     note = str(note).strip()
     if not note:
         return "Nothing to remember."
+    note = " ".join(note.split())[:MEMORY_LINE_MAX]
+    if any(_note_text(l).lower() == note.lower() for l in _read_notes(ctx)):
+        return f"Already remembered: {note[:100]}"
     os.makedirs(os.path.join(ctx.workdir, MEMORY_DIRNAME), exist_ok=True)
     stamp = time.strftime("%Y-%m-%d %H:%M")
     with open(_memory_path(ctx), "a", encoding="utf-8") as fh:
-        fh.write(f"- [{stamp}] {note[:MEMORY_LINE_MAX]}\n")
+        fh.write(f"- [{stamp}] {note}\n")
     return f"Remembered: {note[:100]}"
 
 
+def _newest_within(lines, limit):
+    """Newest lines that fit in `limit` chars, returned in original (oldest-first) order."""
+    out, used = [], 0
+    for line in reversed(lines):
+        if out and used + len(line) + 1 > limit:
+            break
+        out.append(line[:limit])
+        used += len(line) + 1
+    return out[::-1]
+
+
+def recent_notes(workdir, max_chars):
+    """Newest notes (timestamps removed) that fit in max_chars, for the system prompt."""
+    if max_chars <= 0:
+        return ""
+    try:
+        lines = _read_notes(workdir)
+    except OSError:
+        return ""
+    return "\n".join(_newest_within(["- " + _note_text(l) for l in lines], max_chars))
+
+
+def _query_tokens(query):
+    toks = []
+    for t in re.split(r"\W+", str(query or "").lower()):
+        if len(t) >= 2 and t not in STOPWORDS and t not in toks:
+            toks.append(t)
+    return toks
+
+
+def _score(line, tokens):
+    words = re.findall(r"\w+", line.lower())
+    score = 0
+    for t in tokens:
+        stem = t[:-1] if len(t) > 3 and t.endswith("s") else t
+        if any(w.startswith(stem) or (len(w) > 3 and t.startswith(w)) for w in words):
+            score += 1
+    return score
+
+
 def _recall(ctx, query=""):
-    path = _memory_path(ctx)
-    if not os.path.isfile(path):
+    lines = _read_notes(ctx)
+    if not lines:
         return "(memory is empty)"
-    with open(path, encoding="utf-8") as fh:
-        lines = fh.readlines()
-    q = str(query or "").strip().lower()
-    if q:
-        tokens = [t for t in re.split(r"\W+", q) if len(t) > 2]
-        if tokens:
-            lines = [l for l in lines if any(t in l.lower() for t in tokens)]
-            if not lines:
-                return f"(no memory notes match {query!r})"
-    tail = lines[-MEMORY_MAX_LINES:]
-    note = f"[{len(lines)} notes total, showing last {len(tail)}]" if len(lines) > len(tail) else ""
-    return clip(note + "\n" + "".join(tail).strip(), MAX_OUTPUT)
+    tokens = _query_tokens(query)
+    if tokens:
+        scored = [(_score(l, tokens), i, l) for i, l in enumerate(lines)]
+        hits = [x for x in scored if x[0] > 0]
+        if not hits:
+            return f"(no memory notes match {query!r})"
+        hits.sort(key=lambda x: (-x[0], -x[1]))          # best match first, newer wins ties
+        top = [l for _, _, l in hits[:RECALL_TOP]]
+        shown = _newest_within(top[::-1], MAX_OUTPUT - 120)[::-1]
+        head = f"[{len(hits)} of {len(lines)} notes match; showing best {len(shown)}]"
+    else:
+        shown = _newest_within(lines[-RECALL_RECENT:], MAX_OUTPUT - 120)
+        head = (f"[{len(lines)} notes total; showing newest {len(shown)}. "
+                "Pass a query to search older ones]") if len(shown) < len(lines) else ""
+    return (head + "\n" + "\n".join(shown)).strip()
 
 
 def _list_dir(ctx, path):

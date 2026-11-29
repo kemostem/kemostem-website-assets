@@ -19,8 +19,10 @@ def _history_path(workdir):
 
 def save_history(workdir, history):
     try:
-        with open(_history_path(workdir), "w", encoding="utf-8") as fh:
+        path = _history_path(workdir)
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
             json.dump(history, fh)
+        os.replace(path + ".tmp", path)  # atomic: a crash never leaves a half-written file
     except OSError:
         pass
 
@@ -93,6 +95,7 @@ def main():
             on_delta=out,
             on_tool=lambda name, args: print(f"\n  [tool] {name}({args})"),
             on_stats=set_stats,
+            on_status=lambda t: print(f"\n  [{t}]"),
         )
         print("\nAssistant > ", end="", flush=True)
         try:
