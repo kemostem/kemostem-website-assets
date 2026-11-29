@@ -65,14 +65,17 @@ SCHEMAS = [
         "type": "function",
         "function": {
             "name": "recall",
-            "description": ("Search long-term memory notes by topic, best matches first. "
-                            "Check this before substantive tasks so past decisions are respected. "
+            "description": ("Search long-term memory notes. Pass topic=<file path> to get every "
+                            "saved section note for that file in line order (each with the exact "
+                            "read_file range) - do this before reading a file for a task. Pass "
+                            "query=<words from the task> to search all notes, best match first. "
                             "File-section notes come back with the exact line range to read, so "
                             "you can read_file just that part instead of the whole file."),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "Words to filter notes by (topic words match hardest); omit to read the newest notes."},
+                    "topic": {"type": "string", "description": "File path (e.g. 'src/App.java'); returns only notes saved for that file, in line order. Use before reading a file."},
                 },
             },
         },
@@ -280,14 +283,20 @@ def _remember(ctx, note, topic="", lines=""):
         prefix = f"[{topic or 'file'} · lines {m.group(1)}-{m.group(2)}] "
     elif topic:
         prefix = f"[{topic}] "
-    note = note[:max(80, MEMORY_LINE_MAX - len(prefix))]
+    maxlen = max(80, MEMORY_LINE_MAX - len(prefix))
+    truncated = len(note) > maxlen
+    if truncated:
+        note = note[:maxlen - 1] + "…"
     if any(_note_text(l).lower() == (prefix + note).lower() for l in _read_notes(ctx)):
         return f"Already remembered: {note[:100]}"
     os.makedirs(os.path.join(ctx.workdir, MEMORY_DIRNAME), exist_ok=True)
     stamp = time.strftime("%Y-%m-%d %H:%M")
     with open(_memory_path(ctx), "a", encoding="utf-8") as fh:
         fh.write(f"- [{stamp}] {prefix}{note}\n")
-    return f"Remembered: {note[:100]}"
+    msg = f"Remembered: {note[:100]}"
+    if truncated:
+        msg += f" ...(note truncated to {maxlen} chars)"
+    return msg
 
 
 def _newest_within(lines, limit):
@@ -322,17 +331,75 @@ def _query_tokens(query):
 
 def _score(line, tokens):
     text = _note_text(line)
-    words = re.findall(r"\w+", text.lower())
     m = NOTE_META_RE.match(text)
-    meta_words = re.findall(r"\w+", m.group(1).lower()) if m else []
+    meta = (m.group(1) if m else "").lower()
+    body = (m.group(2) if m else text).lower()
+    # Topic (file path) words are the strongest search key; drop line-number noise.
+    topic_words = {w for w in re.findall(r"\w+", meta) if not w.isdigit() and w != "lines"}
+    body_words = set(re.findall(r"\w+", body))
     score = 0
     for t in tokens:
         stem = t[:-1] if len(t) > 3 and t.endswith("s") else t
-        if any(w.startswith(stem) or (len(w) > 3 and t.startswith(w)) for w in meta_words):
-            score += 2
-        if any(w.startswith(stem) or (len(w) > 3 and t.startswith(w)) for w in words):
+        if any(w.startswith(stem) or (len(w) > 3 and t.startswith(w)) for w in topic_words):
+            score += 4
+        elif any(w.startswith(stem) or (len(w) > 3 and t.startswith(w)) for w in body_words):
             score += 1
     return score
+
+
+def _normalize_topic(t):
+    t = str(t or "").strip().lower().replace("\\", "/")
+    while t.startswith("./"):
+        t = t[2:]
+    return t.rstrip("/")
+
+
+def _query_path(query):
+    """Return a normalized path if the query is a single path-like token, else ""."""
+    q = str(query or "").strip()
+    if not q or re.search(r"\s", q) or not re.search(r"[./\\]", q):
+        return ""
+    return _normalize_topic(q)
+
+
+def _score_with_path(line, tokens, path):
+    s = _score(line, tokens)
+    if not path:
+        return s
+    topic = _normalize_topic(_parse_note(line)[0])
+    if not topic:
+        return s
+    if topic == path:
+        return s + 8
+    if topic.endswith("/" + path) or path.endswith("/" + topic):
+        return s + 4
+    return s
+
+
+def _topic_matches(stored, want):
+    if stored == want:
+        return True
+    return (stored.endswith("/" + want)
+            or want.endswith("/" + stored)
+            or stored.startswith(want + "/"))
+
+
+def _hit_key(item):
+    """Sort query hits: best score first, then by topic, then by start line, then newest."""
+    score, idx, line = item
+    topic, start, _end, _text = _parse_note(line)
+    return (-score, topic or "\uffff", start, -idx)
+
+
+def _take(items, limit):
+    """First items that fit in limit chars (best-first input; keeps the best)."""
+    out, used = [], 0
+    for it in items:
+        if out and used + len(it) + 1 > limit:
+            break
+        out.append(it)
+        used += len(it) + 1
+    return out
 
 
 def _render_note(line):
@@ -346,29 +413,47 @@ def _render_note(line):
     return "- " + text
 
 
-def _group_key(line):
-    return _parse_note(line)[0] or "\uffff"
-
-
-def _recall(ctx, query=""):
+def _recall(ctx, query="", topic=""):
     lines = _read_notes(ctx)
     if not lines:
         return "(memory is empty)"
+
+    # Mode 1: exact file -> every section for that file, in line order.
+    if str(topic or "").strip():
+        want = _normalize_topic(topic)
+        pairs = []
+        for i, l in enumerate(lines):
+            stored = _normalize_topic(_parse_note(l)[0])
+            if stored and _topic_matches(stored, want):
+                pairs.append((i, l))
+        if not pairs:
+            return f"(no notes saved for {topic!r})"
+        pairs.sort(key=lambda x: (_parse_note(x[1])[1] or 0, x[0]))
+        head = f"[{len(pairs)} notes for {topic}]"
+        rendered = [_render_note(l) for _, l in pairs]
+        shown = _take(rendered, MAX_OUTPUT - len(head) - 10)
+        body = "\n".join(shown)
+        if len(shown) < len(rendered):
+            body += f"\n... ({len(rendered) - len(shown)} more notes for this file not shown)"
+        return (head + "\n" + body).strip()
+
+    # Mode 2: ranked search across all notes.
     tokens = _query_tokens(query)
     if tokens:
-        scored = [(_score(l, tokens), i, l) for i, l in enumerate(lines)]
+        path = _query_path(query)
+        scored = [(_score_with_path(l, tokens, path), i, l) for i, l in enumerate(lines)]
         hits = [x for x in scored if x[0] > 0]
         if not hits:
             return f"(no memory notes match {query!r})"
-        hits.sort(key=lambda x: (-x[0], _group_key(x[2]), -x[1]))   # best first; same topic together
+        hits.sort(key=_hit_key)   # best first; same topic together; sections in line order
         top = [_render_note(l) for _, _, l in hits[:RECALL_TOP]]
-        shown = _newest_within(top[::-1], MAX_OUTPUT - 120)[::-1]
+        shown = _take(top, MAX_OUTPUT - 120)
         head = f"[{len(hits)} of {len(lines)} notes match; showing best {len(shown)}]"
     else:
         shown = _newest_within([_render_note(l) for l in lines[-RECALL_RECENT:]],
                                MAX_OUTPUT - 120)
         head = (f"[{len(lines)} notes total; showing newest {len(shown)}. "
-                "Pass a query to search older ones]") if len(shown) < len(lines) else ""
+                "Pass a query or topic to search older ones]") if len(shown) < len(lines) else ""
     return (head + "\n" + "\n".join(shown)).strip()
 
 
