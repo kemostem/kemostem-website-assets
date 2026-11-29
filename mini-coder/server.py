@@ -17,8 +17,34 @@ app = Flask(__name__, static_folder=os.path.join(HERE, "static"))
 SESSIONS = {}
 LOCKS = {}
 LOCKS_GUARD = threading.Lock()
+SAVE_LOCK = threading.Lock()
 
 CONFIG = load_config()
+
+
+def _sessions_path():
+    folder = os.path.join(os.path.abspath(CONFIG.get("workdir", ".")), ".mini-coder")
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, "sessions.json")
+
+
+def load_sessions():
+    try:
+        with open(_sessions_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            SESSIONS.update({str(k): v for k, v in data.items() if isinstance(v, list)})
+    except (OSError, ValueError):
+        pass
+
+
+def save_sessions():
+    with SAVE_LOCK:
+        try:
+            with open(_sessions_path(), "w", encoding="utf-8") as fh:
+                json.dump(SESSIONS, fh)
+        except OSError:
+            pass
 
 
 def _lock_for(sid):
@@ -109,6 +135,7 @@ def chat():
             )
             reply, new = agent.chat(history)
             history.extend(new)
+            save_sessions()
             result = ("done", reply)
         except AgentError as e:
             history.pop()
@@ -150,10 +177,13 @@ def chat():
 def reset():
     data = request.get_json(force=True)
     SESSIONS.pop(str(data.get("session_id") or "default"), None)
+    save_sessions()
     return {"ok": True}
 
 
 if __name__ == "__main__":
+    load_sessions()
     port = CONFIG.get("web_port", 7860)
     print(f"mini-coder web UI  ->  http://localhost:{port}  (Ctrl+C to stop)")
+    print(f"conversations are remembered in {_sessions_path()}")
     app.run(host="127.0.0.1", port=port, threaded=True)

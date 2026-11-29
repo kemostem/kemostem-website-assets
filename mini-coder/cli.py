@@ -3,10 +3,35 @@
 Usage: python cli.py [project_dir]
 The assistant works inside project_dir (default: the folder you launch it from).
 """
+import json
+import os
 import sys
 
 from agent import Agent, AgentError, load_config
 import tools as toolmod
+
+
+def _history_path(workdir):
+    folder = os.path.join(os.path.abspath(workdir), ".mini-coder")
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, "history.json")
+
+
+def save_history(workdir, history):
+    try:
+        with open(_history_path(workdir), "w", encoding="utf-8") as fh:
+            json.dump(history, fh)
+    except OSError:
+        pass
+
+
+def load_history(workdir):
+    try:
+        with open(_history_path(workdir), encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
 
 
 def out(text):
@@ -31,7 +56,9 @@ def main():
     print(f"mini-coder | model: {config['model']} (local via Ollama) | folder: {config['workdir']}")
     print("Type /tools for tool list, /reset to clear memory, exit to quit.\n")
 
-    history = []
+    history = load_history(config["workdir"])
+    if history:
+        print(f"(resumed previous conversation: {len(history)} messages; /reset to start fresh)\n")
     last_stats = {}
 
     def set_stats(s):
@@ -50,6 +77,7 @@ def main():
             break
         if user == "/reset":
             history = []
+            save_history(config["workdir"], history)
             print("Memory cleared.")
             continue
         if user == "/tools":
@@ -82,6 +110,7 @@ def main():
             print(f"  ({last_stats['gen_tps']} tok/s generating, "
                   f"{last_stats.get('prompt_tokens', '?')} prompt tokens processed)")
         history.extend(new)
+        save_history(config["workdir"], history)
 
 
 if __name__ == "__main__":

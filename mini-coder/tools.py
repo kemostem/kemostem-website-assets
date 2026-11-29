@@ -3,6 +3,7 @@ import html as htmllib
 import os
 import re
 import subprocess
+import time
 
 IGNORE_DIRS = {
     ".git", "node_modules", ".venv", "venv", "__pycache__",
@@ -19,9 +20,13 @@ READ_MAX_LINES = 250
 MAX_READ_BYTES = 2_000_000
 MAX_FETCH_BYTES = 500_000
 
-READ_ONLY = {"list_dir", "read_file", "search_code", "fetch_url"}
-MUTATING = {"write_file", "edit_file", "run_command"}
+READ_ONLY = {"list_dir", "read_file", "search_code", "fetch_url", "recall"}
+MUTATING = {"write_file", "edit_file", "run_command", "remember"}
 WRITES_DISABLED = "File changes are disabled for this session."
+MEMORY_DIRNAME = "memory"
+MEMORY_FILENAME = "NOTES.md"
+MEMORY_LINE_MAX = 500
+MEMORY_MAX_LINES = 300
 
 
 class ToolContext:
@@ -36,6 +41,36 @@ class ToolContext:
 
 
 SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "remember",
+            "description": ("Save a durable fact, decision, or preference to long-term memory "
+                            "(survives new conversations). Use for user preferences, project "
+                            "decisions, and gotchas discovered the hard way."),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "note": {"type": "string", "description": "One self-contained fact or decision."},
+                },
+                "required": ["note"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "recall",
+            "description": ("Read long-term memory notes, optionally filtered by a query. "
+                            "Check this before substantive tasks so past decisions are respected."),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Words to filter notes by; omit to read everything."},
+                },
+            },
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -179,6 +214,39 @@ def _write_guard(ctx, full):
     if ctx.restrict_writes and not _inside(ctx.workdir, full):
         return f"Refusing to write outside the working directory ({ctx.workdir})."
     return None
+
+
+def _memory_path(ctx):
+    return os.path.join(ctx.workdir, MEMORY_DIRNAME, MEMORY_FILENAME)
+
+
+def _remember(ctx, note):
+    note = str(note).strip()
+    if not note:
+        return "Nothing to remember."
+    os.makedirs(os.path.join(ctx.workdir, MEMORY_DIRNAME), exist_ok=True)
+    stamp = time.strftime("%Y-%m-%d %H:%M")
+    with open(_memory_path(ctx), "a", encoding="utf-8") as fh:
+        fh.write(f"- [{stamp}] {note[:MEMORY_LINE_MAX]}\n")
+    return f"Remembered: {note[:100]}"
+
+
+def _recall(ctx, query=""):
+    path = _memory_path(ctx)
+    if not os.path.isfile(path):
+        return "(memory is empty)"
+    with open(path, encoding="utf-8") as fh:
+        lines = fh.readlines()
+    q = str(query or "").strip().lower()
+    if q:
+        tokens = [t for t in re.split(r"\W+", q) if len(t) > 2]
+        if tokens:
+            lines = [l for l in lines if any(t in l.lower() for t in tokens)]
+            if not lines:
+                return f"(no memory notes match {query!r})"
+    tail = lines[-MEMORY_MAX_LINES:]
+    note = f"[{len(lines)} notes total, showing last {len(tail)}]" if len(lines) > len(tail) else ""
+    return clip(note + "\n" + "".join(tail).strip(), MAX_OUTPUT)
 
 
 def _list_dir(ctx, path):
@@ -370,6 +438,8 @@ def _fetch_url(ctx, url):
 
 
 IMPLEMENTATIONS = {
+    "remember": _remember,
+    "recall": _recall,
     "list_dir": _list_dir,
     "read_file": _read_file,
     "edit_file": _edit_file,

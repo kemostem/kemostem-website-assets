@@ -54,7 +54,24 @@ class CliTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0)
         self.assertIn("Memory cleared.", res.stdout)
         self.assertIn("edit_file:", res.stdout)
+        self.assertIn("remember:", res.stdout)
         self.assertNotIn("Traceback", res.stderr)
+
+    def test_conversation_resumes_after_restart(self):
+        self.fake.script = [text_reply("I like trains")]
+        out = self.run_cli("remember this\nexit\n").stdout
+        self.assertIn("I like trains", out)
+        hist_file = os.path.join(self.d, ".mini-coder", "history.json")
+        self.assertTrue(os.path.isfile(hist_file))
+        self.fake.script = [text_reply("still trains")]
+        out = self.run_cli("what did I say?\nexit\n").stdout
+        self.assertIn("resumed previous conversation", out)
+        self.assertIn("still trains", out)
+        # the resumed history reached the model
+        self.assertIn("remember this", self.fake.requests[-1]["messages"][-3]["content"])
+        # /reset wipes both live history and the saved file
+        self.run_cli("/reset\nexit\n")
+        self.assertEqual(json.load(open(hist_file, encoding="utf-8")), [])
 
 
 if __name__ == "__main__":

@@ -31,6 +31,32 @@ class ToolTests(unittest.TestCase):
         with open(os.path.join(self.d, name), encoding="utf-8", newline="") as fh:
             return fh.read()
 
+    # ---- long-term memory
+    def test_remember_writes_note_and_recall_reads_it_back(self):
+        out = T.dispatch("remember", {"note": "User prefers dark theme."}, ctx_for(self.d))
+        self.assertIn("Remembered", out)
+        self.assertTrue(os.path.isfile(os.path.join(self.d, "memory", "NOTES.md")))
+        out = T.dispatch("remember", {"note": "API rate limit is 10/s."}, ctx_for(self.d))
+        notes = T.dispatch("recall", {}, ctx_for(self.d))
+        self.assertIn("dark theme", notes)
+        self.assertIn("rate limit", notes)
+
+    def test_recall_filters_by_query(self):
+        T.dispatch("remember", {"note": "dark theme preferred"}, ctx_for(self.d))
+        T.dispatch("remember", {"note": "api rate limit 10/s"}, ctx_for(self.d))
+        self.assertIn("rate limit", T.dispatch("recall", {"query": "rate limit"}, ctx_for(self.d)))
+        self.assertNotIn("dark theme", T.dispatch("recall", {"query": "rate limit"}, ctx_for(self.d)))
+        self.assertIn("no memory notes match", T.dispatch("recall", {"query": "zzz"}, ctx_for(self.d)))
+        self.assertEqual(T.dispatch("recall", {}, T.ToolContext(workdir=os.path.join(self.d, "empty"))),
+                         "(memory is empty)")
+
+    def test_remember_is_never_empty_and_caps_line_length(self):
+        self.assertEqual(T.dispatch("remember", {"note": "   "}, ctx_for(self.d)), "Nothing to remember.")
+        T.dispatch("remember", {"note": "y" * 2000}, ctx_for(self.d))
+        with open(os.path.join(self.d, "memory", "NOTES.md"), encoding="utf-8") as fh:
+            line = fh.readline()
+        self.assertLessEqual(len(line), T.MEMORY_LINE_MAX + 30)
+
     # ---- list_dir / search_code
     def test_list_dir_hides_noise_and_marks_dirs(self):
         os.makedirs(os.path.join(self.d, "node_modules"))

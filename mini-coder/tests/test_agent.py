@@ -53,7 +53,7 @@ class AgentTests(unittest.TestCase):
         self.fake.script = [text_reply("ok")]
         self.ask(self.make())
         req = self.fake.requests[0]
-        self.assertEqual(req["options"]["num_ctx"], 8192)
+        self.assertEqual(req["options"]["num_ctx"], 16384)
         self.assertEqual(req["options"]["temperature"], 0.2)
         self.assertEqual(req["options"]["num_predict"], 4096)
         self.assertEqual(req["keep_alive"], "30m")
@@ -229,7 +229,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(agent._fit(msgs), msgs)
 
     def test_fit_shortens_old_tool_outputs_first(self):
-        agent = self.make()
+        agent = self.make(num_ctx=8192)
         msgs = [{"role": "system", "content": "s"}]
         for i in range(3):
             msgs += [
@@ -247,7 +247,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(len(msgs[3]["content"]), 6000)  # caller's own list is not mutated
 
     def test_fit_drops_oldest_turns_and_keeps_structure(self):
-        agent = self.make()
+        agent = self.make(num_ctx=8192)
         msgs = [{"role": "system", "content": "system prompt"}]
         for i in range(12):
             msgs += [{"role": "user", "content": f"question {i}"},
@@ -261,7 +261,7 @@ class AgentTests(unittest.TestCase):
         self.assertLessEqual(sum(A._size(m) for m in fitted), agent.budget_chars)
 
     def test_fit_never_starts_with_an_orphan_tool_message(self):
-        agent = self.make()
+        agent = self.make(num_ctx=8192)
         msgs = [{"role": "system", "content": "s"},
                 {"role": "user", "content": "q0"},
                 {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "x", "arguments": {}}}]},
@@ -272,16 +272,19 @@ class AgentTests(unittest.TestCase):
         self.assertEqual([m["role"] for m in fitted], ["system", "user"])
 
     def test_oversized_history_still_produces_a_valid_request(self):
-        self.fake.script = [text_reply("fine")]
+        self.fake.script = [text_reply("summary of old turns"), text_reply("fine")]
         agent = self.make()
         history = []
         for i in range(30):
             history += [{"role": "user", "content": f"q{i}"}, {"role": "assistant", "content": "Z" * 2500}]
         history.append({"role": "user", "content": "final"})
+        orig_len = len(history)
         agent.chat(history)
-        sent = self.fake.requests[0]["messages"]
-        self.assertLess(len(sent), len(history) + 1)
+        self.assertEqual(len(self.fake.requests), 2)  # summarizer first, then the real call
+        sent = self.fake.requests[1]["messages"]
+        self.assertLess(len(sent), orig_len + 1)
         self.assertEqual(sent[-1]["content"], "final")
+        self.assertTrue(any(A.SUMMARY_TAG in m.get("content", "") for m in sent))
 
     # ---- parser unit tests
     def test_parse_text_tool_calls_variants(self):
@@ -314,13 +317,58 @@ class AgentTests(unittest.TestCase):
         self.assertLessEqual(len(text), 100)
         self.assertIn("rules truncated", text)
 
+    def compacting_agent(self, history, target_budget=13000):
+        probe = self.make(num_ctx=16384)
+        schema = 16384 * 3 - 3600 - probe.budget_chars
+        return self.make(num_ctx=max(1, (target_budget + 3600 + schema + 2) // 3))
+
+    def test_compaction_replaces_old_turns_with_a_model_summary(self):
+        filler = "x" * 3000
+        history = [{"role": "user", "content": "first question " + filler},
+                   {"role": "assistant", "content": "first answer " + filler},
+                   {"role": "user", "content": "what did I just say?"}]
+        self.fake.script = [text_reply("User asked a first question about x."),
+                            text_reply("You asked: what did I just say?")]
+        agent = self.compacting_agent(history)
+        reply, new = agent.chat(history)
+        # first request was the summarizer (no tools), second was the real call
+        self.assertNotIn("tools", self.fake.requests[0])
+        self.assertIn("compress", self.fake.requests[0]["messages"][0]["content"])
+        real_msgs = self.fake.requests[1]["messages"]
+        summary_msgs = [m for m in real_msgs if A.SUMMARY_TAG in m.get("content", "")]
+        self.assertEqual(len(summary_msgs), 1)
+        self.assertIn("User asked a first question", summary_msgs[0]["content"])
+        self.assertIn("what did I just say?", real_msgs[-1]["content"])
+        self.assertEqual(reply, "You asked: what did I just say?")
+        self.assertEqual(history[0]["content"].splitlines()[0], A.SUMMARY_TAG)
+        self.assertEqual(history[-1]["content"], "what did I just say?")
+
+    def test_compaction_falls_back_when_summarizer_fails(self):
+        filler = "x" * 3000
+        self.fake.script = [error_reply(500, {"error": "boom"}), text_reply("ok")]
+        history = [{"role": "user", "content": "old " + filler},
+                   {"role": "assistant", "content": "old answer " + filler},
+                   {"role": "user", "content": "current question " + filler}]
+        agent = self.compacting_agent(history)
+        agent.chat(history)
+        self.assertIn("details are lost", history[0]["content"])
+        self.assertIn("current question", history[-1]["content"])
+
+    def test_small_history_is_never_compacted(self):
+        agent = self.make(num_ctx=16384)
+        history = [{"role": "user", "content": "hi"}]
+        self.fake.script = [text_reply("hello")]
+        agent.chat(history)
+        self.assertEqual(len(history), 1)  # only the returned messages would be added by the caller
+        self.assertNotIn("compress", self.fake.requests[0]["messages"][0]["content"])
+
     def test_load_config_merges_defaults(self):
         path = os.path.join(self.d, "c.json")
         with open(path, "w") as fh:
             fh.write('{"model": "x"}')
         cfg = A.load_config(path)
         self.assertEqual(cfg["model"], "x")
-        self.assertEqual(cfg["num_ctx"], 8192)
+        self.assertEqual(cfg["num_ctx"], 16384)
 
     def test_shipped_config_is_valid(self):
         cfg = A.load_config(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config.json"))

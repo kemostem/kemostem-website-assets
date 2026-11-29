@@ -35,11 +35,23 @@ class FakeOllama:
 
             def do_POST(self):
                 length = int(self.headers.get("Content-Length", 0))
-                outer.requests.append(json.loads(self.rfile.read(length) or b"{}"))
+                payload = json.loads(self.rfile.read(length) or b"{}")
+                outer.requests.append(payload)
                 item = outer.script.pop(0) if outer.script else text_reply("(script exhausted)")
                 if item["kind"] == "status":
                     data = json.dumps(item["body"]).encode()
                     self.send_response(item["status"])
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                if payload.get("stream") is False:
+                    text = "".join(c.get("message", {}).get("content", "") for c in item["chunks"])
+                    data = json.dumps({"message": {"role": "assistant", "content": text}, "done": True,
+                                       "eval_count": 50, "eval_duration": 2_000_000_000,
+                                       "prompt_eval_count": 400, "prompt_eval_duration": 1_000_000_000}).encode()
+                    self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(data)))
                     self.end_headers()

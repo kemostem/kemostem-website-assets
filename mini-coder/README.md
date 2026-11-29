@@ -60,6 +60,29 @@ for much faster replies (leave it out for models that don't support thinking).
 | `restrict_writes_to_workdir` | `true` | Refuse writes/edits outside the working folder |
 | `blocked_commands` | list | Shell commands that are always refused |
 
+## Memory
+
+Four layers, all on your disk:
+
+1. **Context window** (`num_ctx`, default 16384 tokens) — the live conversation.
+   Bigger remembers more but processes prompts slower on CPU; 16384 is a good
+   CPU sweet spot. Ollama caches the unchanged prefix of the prompt, so normal
+   back-and-forth stays fast even when the window is large.
+2. **Auto-compaction** — when the conversation outgrows the window, the model
+   first writes a summary of the oldest turns and keeps that summary in the
+   conversation, instead of silently forgetting them.
+3. **Long-term memory** (`remember` / `recall` tools) — durable notes saved to
+   `memory/NOTES.md` in the working folder: preferences, decisions, gotchas.
+   Unlimited size, survives restarts, and you can edit the file yourself.
+4. **Session persistence** — conversations are saved automatically
+   (CLI: `.mini-coder/history.json` in the project folder; web UI:
+   `.mini-coder/sessions.json`) and resume on restart. `/reset` or "New chat"
+   wipes them.
+
+Tip: set the environment variable `OLLAMA_KV_CACHE_TYPE=q8_0` before starting
+`ollama serve` to halve context RAM with negligible quality loss — useful with
+large `num_ctx` values.
+
 ## Coding rules (`RULES.md`)
 
 The assistant automatically follows the coding rules in `RULES.md` (next to

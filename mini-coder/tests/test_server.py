@@ -58,8 +58,8 @@ class ServerTests(unittest.TestCase):
 
     def test_memory_carries_across_messages(self):
         self.fake.script = [text_reply("one"), text_reply("two")]
-        self.post("first")
-        self.post("second")
+        events(self.post("first"))  # consume the stream so turn 1 is fully done
+        events(self.post("second"))
         sent = self.fake.requests[1]["messages"]
         self.assertEqual([m["content"] for m in sent if m["role"] == "user"], ["first", "second"])
 
@@ -130,7 +130,23 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(len(files), 5)
         self.assertFalse(any(".." in f or "/" in f for f in files))
 
-    def test_reset_clears_memory(self):
+    def test_sessions_persist_across_restart(self):
+        self.fake.script = [text_reply("remembered")]
+        events(self.post())
+        self.assertTrue(os.path.isfile(server._sessions_path()))
+        server.SESSIONS.clear()  # simulate a restart
+        server.load_sessions()
+        self.assertEqual(server.SESSIONS["s1"][-1], {"role": "assistant", "content": "remembered"})
+
+    def test_reset_removes_persisted_session(self):
+        self.fake.script = [text_reply("x")]
+        events(self.post())
+        self.client.post("/api/reset", json={"session_id": "s1"})
+        server.SESSIONS.clear()
+        server.load_sessions()
+        self.assertNotIn("s1", server.SESSIONS)
+
+    def test_attachments_are_saved_and_mentioned(self):
         self.fake.script = [text_reply("x")]
         self.post()
         self.assertTrue(server.SESSIONS["s1"])

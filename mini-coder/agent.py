@@ -13,7 +13,7 @@ DEFAULTS = {
     "max_tool_rounds": 8,
     "workdir": ".",
     "web_port": 7860,
-    "num_ctx": 8192,              # context window; Ollama's own default is small and silently truncates
+    "num_ctx": 16384,             # context window; Ollama's own default is small and silently truncates
     "temperature": 0.2,           # low = more reliable tool calls
     "keep_alive": "30m",          # keep the model loaded between messages (default unloads after 5 min)
     "max_response_tokens": 4096,  # stops runaway generations
@@ -30,6 +30,12 @@ EMPTY_REPLY = "(The model returned an empty reply. Try rephrasing, or use /reset
 LIMIT_REPLY = "I hit my tool-use limit for this turn. Ask me to continue if you want more."
 DUPLICATE_NOTE = ("You already ran this exact call and its result is above. "
                   "Use that result instead of repeating the call.")
+SUMMARY_TAG = "[Summary of earlier conversation]"
+SUMMARY_ALLOWANCE_CHARS = 2000  # headroom left when compacting, for the summary itself
+SUMMARY_SYSTEM = ("You compress old conversation history. Write a dense summary of the "
+                  "facts, decisions, file paths, and unfinished work it contains. Maximum "
+                  "200 words. Plain text, no preamble.")
+SUMMARY_FALLBACK = "[Older messages were dropped to save space; details are lost.]"
 
 
 def load_config(path=None):
@@ -70,6 +76,14 @@ Rules:
 - Never repeat a tool call that already returned a result; use that result.
 - If a tool returns an error, fix your arguments and try once more.
 - When finished, reply briefly with what you found or changed. No filler.
+
+Memory:
+- You have long-term memory in the working folder: remember saves durable facts
+  (user preferences, decisions, gotchas); recall reads them back.
+- At the start of a substantive task, use recall to check for relevant past notes.
+- When the user states a preference or makes a decision worth keeping, use remember.
+- A conversation may begin with a message starting with "[Summary of earlier
+  conversation]" — treat it as reliable context, not as a request.
 """
     if rules:
         prompt += "\n" + rules + "\n"
@@ -201,7 +215,11 @@ class Agent:
         history: list of {"role": ..., "content": ...} messages, ending with the
         user's new message. Returns (final_text, new_messages) where new_messages
         excludes the user's message and should be appended to history.
+
+        May compact history in place: old turns beyond the context budget are
+        replaced by a model-written summary instead of being silently dropped.
         """
+        self._compact_history(history)
         messages = [{"role": "system", "content": self.system_prompt}] + history
         base_len = len(messages)
         seen = set()
@@ -220,6 +238,62 @@ class Agent:
         self._emit(LIMIT_REPLY)
         messages.append({"role": "assistant", "content": LIMIT_REPLY})
         return LIMIT_REPLY, messages[base_len:]
+
+    # ---- memory beyond the context window
+
+    def _summarize(self, dropped):
+        """Ask the model to compress dropped turns; returns "" on any failure."""
+        convo = []
+        for m in dropped:
+            role = m.get("role", "?")
+            content = m.get("content") or ""
+            if m.get("tool_calls"):
+                names = [((c or {}).get("function") or {}).get("name", "?") for c in m["tool_calls"]]
+                content = content or "(called tools: " + ", ".join(names) + ")"
+            if role == "tool":
+                content = content[:300]
+            if str(content).strip():
+                convo.append(f"{role}: {str(content)[:600]}")
+        text = "\n".join(convo)[:20000]
+        if not text.strip():
+            return ""
+        payload = {
+            "model": self.config["model"],
+            "messages": [{"role": "system", "content": SUMMARY_SYSTEM},
+                         {"role": "user", "content": text}],
+            "stream": False,
+            "keep_alive": self.config["keep_alive"],
+            "options": {"num_predict": 350, "temperature": 0.1,
+                        "num_ctx": self.num_ctx},
+        }
+        try:
+            r = requests.post(self._url("/api/chat"), json=payload, timeout=(10, 180))
+            r.raise_for_status()
+            return ((r.json().get("message") or {}).get("content") or "").strip()
+        except (requests.RequestException, ValueError):
+            return ""
+
+    def _compact_history(self, history):
+        """If the prompt (system + history) is over budget, replace the oldest turns
+        with a summary message so old context is compressed, not silently dropped."""
+        if not history:
+            return
+        sys_size = _size({"content": self.system_prompt})
+        sizes = [_size(m) for m in history]
+        total = sum(sizes)
+        if total + sys_size <= self.budget_chars:
+            return
+        user_idx = [i for i, m in enumerate(history) if m.get("role") == "user"]
+        keep_from = user_idx[-1] if user_idx else len(history)
+        running = sum(sizes[keep_from:])
+        while keep_from > 0 and running + sys_size > self.budget_chars - SUMMARY_ALLOWANCE_CHARS:
+            keep_from -= 1
+            running += sizes[keep_from]
+        dropped = history[:keep_from]
+        if not dropped:
+            return  # the current turn alone is over budget; _fit will shave it
+        summary = self._summarize(dropped) or SUMMARY_FALLBACK
+        history[:] = [{"role": "user", "content": f"{SUMMARY_TAG}\n{summary}"}] + history[keep_from:]
 
     # ---- keep the prompt inside the context window (also keeps CPU prompt processing fast)
 
