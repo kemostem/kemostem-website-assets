@@ -18,6 +18,7 @@ DEFAULTS = {
     "keep_alive": "30m",          # keep the model loaded between messages (default unloads after 5 min)
     "max_response_tokens": 4096,  # stops runaway generations
     "restrict_writes_to_workdir": True,
+    "rules_file": "RULES.md",     # coding rules injected into the system prompt; set to "" to disable
     "blocked_commands": [],
 }
 
@@ -38,8 +39,28 @@ def load_config(path=None):
         return {**DEFAULTS, **json.load(fh)}
 
 
-def build_system_prompt(workdir):
-    return f"""You are a coding assistant running locally on the user's computer.
+RULES_MAX_CHARS = 9000
+
+
+def load_rules(config):
+    """Load the coding-rules file (next to agent.py) for the system prompt."""
+    fname = config.get("rules_file")
+    if not fname:
+        return ""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), fname)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read().strip()
+    except OSError:
+        return ""
+    if len(text) > RULES_MAX_CHARS:
+        suffix = "\n... (rules truncated)"
+        text = text[:RULES_MAX_CHARS - len(suffix)] + suffix
+    return text
+
+
+def build_system_prompt(workdir, rules=""):
+    prompt = f"""You are a coding assistant running locally on the user's computer.
 Working directory: {workdir} (relative paths resolve here).
 
 Rules:
@@ -50,6 +71,9 @@ Rules:
 - If a tool returns an error, fix your arguments and try once more.
 - When finished, reply briefly with what you found or changed. No filler.
 """
+    if rules:
+        prompt += "\n" + rules + "\n"
+    return prompt
 
 
 class AgentError(Exception):
@@ -156,7 +180,8 @@ class Agent:
         self.allow_writes = allow_writes
         self.max_rounds = self.config["max_tool_rounds"]
         self.num_ctx = int(self.config["num_ctx"])
-        self.system_prompt = build_system_prompt(os.path.abspath(self.config["workdir"]))
+        self.system_prompt = build_system_prompt(
+            os.path.abspath(self.config["workdir"]), load_rules(self.config))
         schema_chars = len(json.dumps(toolmod.schemas()))
         self.budget_chars = (int(self.num_ctx * CHARS_PER_TOKEN)
                              - int(RESERVE_TOKENS * CHARS_PER_TOKEN) - schema_chars)

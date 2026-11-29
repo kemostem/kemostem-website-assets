@@ -60,6 +60,12 @@ for much faster replies (leave it out for models that don't support thinking).
 | `restrict_writes_to_workdir` | `true` | Refuse writes/edits outside the working folder |
 | `blocked_commands` | list | Shell commands that are always refused |
 
+## Coding rules (`RULES.md`)
+
+The assistant automatically follows the coding rules in `RULES.md` (next to
+`agent.py`) in every conversation — you don't have to repeat them. Edit that file to
+change the rules; set `"rules_file": ""` in `config.json` to turn them off.
+
 ## Attaching files (web UI)
 
 Click the 📎 button (or drag files onto the chat) to attach up to 5 text files per

@@ -3,6 +3,7 @@ import socket
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
@@ -294,6 +295,24 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(A.parse_text_tool_calls("just words", names), ([], "just words"))
         self.assertEqual(A.parse_text_tool_calls("{broken json", names), ([], "{broken json"))
+
+    def test_rules_file_is_loaded_into_system_prompt(self):
+        agent = self.make()
+        self.assertIn("CODING RULES", agent.system_prompt)
+        self.assertIn("edit_file", agent.system_prompt)  # from section E of RULES.md
+
+    def test_rules_can_be_disabled_and_missing_files_are_ignored(self):
+        self.assertIs(A.load_rules({"rules_file": ""}), "")
+        self.assertIs(A.load_rules({"rules_file": "no-such-file.md"}), "")
+        self.assertEqual(A.build_system_prompt("/tmp", ""), A.build_system_prompt("/tmp"))
+        agent = self.make(rules_file="")
+        self.assertNotIn("CODING RULES", agent.system_prompt)
+
+    def test_huge_rules_are_truncated(self):
+        with mock.patch.object(A, "RULES_MAX_CHARS", 100):
+            text = A.load_rules({"rules_file": "RULES.md"})
+        self.assertLessEqual(len(text), 100)
+        self.assertIn("rules truncated", text)
 
     def test_load_config_merges_defaults(self):
         path = os.path.join(self.d, "c.json")
