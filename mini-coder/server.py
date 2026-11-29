@@ -8,7 +8,7 @@ from datetime import datetime
 from flask import Flask, Response, request, send_from_directory
 import json
 
-from agent import Agent, AgentError, load_config
+from agent import Agent, AgentError, ensure_workspace, load_config
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -21,6 +21,9 @@ LOCKS_GUARD = threading.Lock()
 SAVE_LOCK = threading.Lock()
 
 CONFIG = load_config()
+if CONFIG.get("workdir") and not os.path.isabs(CONFIG["workdir"]):
+    CONFIG["workdir"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), CONFIG["workdir"])
+ensure_workspace(CONFIG)
 
 
 def _sessions_path():

@@ -29,7 +29,8 @@ Everything stays on your machine. No API keys, no cloud.
 
 The assistant works inside a **working folder**: for the CLI that is the folder you
 pass as an argument (or the one you launch from); for the web UI it is `"workdir"`
-in `config.json`. Files outside it can be read but not written (see Safety).
+in `config.json` — by default `workspace/` inside the mini-coder folder, so the agent
+never sees its own program files. Files outside it can be read but not written (see Safety).
 
 ## Choosing a model (speed vs. quality)
 
@@ -59,7 +60,7 @@ for much faster replies (leave it out for models that don't support thinking).
 | `memory_prompt_chars` | `1500` | How much of the newest long-term notes is placed in the system prompt automatically (0 = off). |
 | `note_examples_file` | `NOTE_EXAMPLES.md` | Good/bad note examples shown to the model so it writes useful memories; set to `""` to disable. |
 | `max_tool_rounds` | `8` | Max tool calls chained in one turn |
-| `workdir` | `"."` | Folder the web UI works in |
+| `workdir` | `"workspace"` | Folder the web UI works in. Keep it separate from the mini-coder folder itself, or the agent will mistake its own code for your project. |
 | `restrict_writes_to_workdir` | `true` | Refuse writes/edits outside the working folder |
 | `blocked_commands` | list | Shell commands that are always refused |
 

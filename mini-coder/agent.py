@@ -11,7 +11,7 @@ DEFAULTS = {
     "model": "qwen3-coder:30b",   # MoE: ~19 GB RAM, ~3B active per token; set qwen2.5-coder:3b for low-RAM machines
     "ollama_url": "http://localhost:11434",
     "max_tool_rounds": 8,
-    "workdir": ".",
+    "workdir": "workspace",       # dedicated folder for the user's files; keeps the agent out of its own code
     "web_port": 7860,
     "num_ctx": 16384,             # context window; Ollama's own default is small and silently truncates
     "temperature": 0.2,           # low = more reliable tool calls
@@ -95,6 +95,9 @@ Rules:
 - Look before you answer: use list_dir, search_code and read_file instead of guessing about files.
 - To change a file: read_file it first, then use edit_file with old_text copied exactly from the file. Use write_file only for new files or full rewrites.
 - Use a tool only when it helps. Simple questions get a direct answer.
+- The assistant's own program files (agent.py, tools.py, server.py, cli.py,
+  config.json, RULES.md, NOTE_EXAMPLES.md, tests/, static/, install.sh, README.md)
+  are not part of the user's project; never read or cite them as project files.
 - Never repeat a tool call that already returned a result; use that result.
 - If a tool returns an error, fix your arguments and try once more.
 - When finished, reply briefly with what you found or changed. No filler.
@@ -117,10 +120,38 @@ Memory:
         prompt += ("\nLong-term notes saved so far (newest last; use recall to search older ones):\n"
                    + notes + "\n")
     if examples:
-        prompt += "\n" + examples + "\n"
+        prompt += ("\nNOTE-WRITING EXAMPLES (teaching material; the file names and facts "
+                   "in them are invented, not from the user's project):\n" + examples + "\n")
     if rules:
         prompt += "\n" + rules + "\n"
     return prompt
+
+
+def ensure_workspace(config, program_dir=None):
+    """Prepare the working folder and move legacy data into it once.
+
+    The agent used to work inside its own program folder by default, so it kept
+    finding its own code (agent.py, tools.py, ...) and treating it as the user's
+    project. The default workdir is now the dedicated workspace/ folder next to the
+    code; existing memory/, uploads/ and .mini-coder/ from the old layout are moved
+    there on first start. Only the standard layout is migrated - a workdir pointing
+    at some other project is left untouched.
+    """
+    workdir = os.path.abspath(config.get("workdir", "."))
+    program_dir = os.path.abspath(program_dir or os.path.dirname(os.path.abspath(__file__)))
+    if workdir == program_dir:
+        return
+    os.makedirs(workdir, exist_ok=True)
+    if workdir != os.path.join(program_dir, "workspace"):
+        return
+    for name in ("memory", "uploads", ".mini-coder"):
+        src = os.path.join(program_dir, name)
+        dst = os.path.join(workdir, name)
+        if os.path.isdir(src) and not os.path.exists(dst):
+            try:
+                os.replace(src, dst)
+            except OSError:
+                pass
 
 
 class AgentError(Exception):

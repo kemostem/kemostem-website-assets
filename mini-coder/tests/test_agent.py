@@ -334,6 +334,53 @@ class AgentTests(unittest.TestCase):
         self.assertLessEqual(len(text), 130)
         self.assertIn("examples truncated", text)
 
+    def test_note_examples_are_labelled_as_teaching_material(self):
+        agent = self.make()
+        self.assertIn("invented, not from the user's project", agent.system_prompt)
+
+    def test_system_prompt_marks_own_code_as_not_project_files(self):
+        agent = self.make()
+        self.assertIn("not part of the user's project", agent.system_prompt)
+        self.assertIn("agent.py", agent.system_prompt)
+
+    def test_ensure_workspace_moves_legacy_folders(self):
+        with tempfile.TemporaryDirectory() as prog:
+            for name in ("memory", "uploads", ".mini-coder"):
+                os.makedirs(os.path.join(prog, name))
+            with open(os.path.join(prog, "memory", "NOTES.md"), "w") as fh:
+                fh.write("- old note")
+            cfg = {"workdir": os.path.join(prog, "workspace")}
+            A.ensure_workspace(cfg, program_dir=prog)
+            self.assertTrue(os.path.isfile(os.path.join(prog, "workspace", "memory", "NOTES.md")))
+            self.assertTrue(os.path.isdir(os.path.join(prog, "workspace", "uploads")))
+            self.assertFalse(os.path.exists(os.path.join(prog, "memory")))
+
+    def test_ensure_workspace_never_clobbers_existing_data(self):
+        with tempfile.TemporaryDirectory() as prog:
+            os.makedirs(os.path.join(prog, "memory"))
+            with open(os.path.join(prog, "memory", "NOTES.md"), "w") as fh:
+                fh.write("- program note")
+            ws = os.path.join(prog, "workspace")
+            os.makedirs(os.path.join(ws, "memory"))
+            with open(os.path.join(ws, "memory", "NOTES.md"), "w") as fh:
+                fh.write("- workspace note")
+            A.ensure_workspace({"workdir": ws}, program_dir=prog)
+            with open(os.path.join(ws, "memory", "NOTES.md")) as fh:
+                self.assertIn("workspace note", fh.read())
+            self.assertTrue(os.path.isfile(os.path.join(prog, "memory", "NOTES.md")))
+
+    def test_ensure_workspace_leaves_external_projects_alone(self):
+        with tempfile.TemporaryDirectory() as prog, tempfile.TemporaryDirectory() as proj:
+            os.makedirs(os.path.join(prog, "memory"))
+            A.ensure_workspace({"workdir": proj}, program_dir=prog)
+            self.assertTrue(os.path.isdir(os.path.join(prog, "memory")))
+            self.assertFalse(os.path.exists(os.path.join(proj, "memory")))
+
+    def test_ensure_workspace_noop_when_agent_works_in_own_folder(self):
+        with tempfile.TemporaryDirectory() as prog:
+            A.ensure_workspace({"workdir": prog}, program_dir=prog)
+            self.assertFalse(os.path.exists(os.path.join(prog, "workspace")))
+
     def compacting_agent(self, extra=4500, **cfg):
         """An agent whose budget leaves only `extra` chars of room beyond its own system prompt."""
         probe = self.make(num_ctx=16384, **cfg)
