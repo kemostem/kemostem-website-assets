@@ -36,6 +36,14 @@
   #send { background:var(--accent); color:#fff; border:none; border-radius:8px;
           padding:0 20px; cursor:pointer; font-size:14px; }
   #send:disabled { opacity:.5; cursor:default; }
+  #attach { background:#2a3038; color:var(--text); border:none; border-radius:8px;
+            cursor:pointer; font-size:16px; padding:0 14px; }
+  #chips { display:flex; flex-wrap:wrap; gap:6px; padding:0 16px; }
+  .chip { font-size:12px; background:#20262e; color:var(--text); border-radius:12px;
+          padding:4px 10px; display:flex; align-items:center; gap:6px; }
+  .chip button { background:none; border:none; color:var(--dim); cursor:pointer;
+                 padding:0; font-size:13px; }
+  #chat.dragover { outline:2px dashed var(--accent); outline-offset:-4px; }
 </style>
 </head>
 <body>
@@ -47,9 +55,12 @@
   <button onclick="resetChat()">New chat</button>
 </header>
 <div id="chat"></div>
+<div id="chips"></div>
 <div id="inputbar">
+  <button id="attach" title="Attach text files for the assistant to read">\u{1F4CE}</button>
   <textarea id="input" rows="1" placeholder="Ask about your code... (Enter to send, Shift+Enter for newline)"></textarea>
   <button id="send">Send</button>
+  <input type="file" id="fileInput" multiple hidden>
 </div>
 <script>
 const sessionId = Math.random().toString(36).slice(2);
@@ -57,10 +68,50 @@ const chat = document.getElementById('chat');
 const input = document.getElementById('input');
 const sendBtn = document.getElementById('send');
 const statsEl = document.getElementById('stats');
+const pending = [];
+const fileInput = document.getElementById('fileInput');
+const chipsEl = document.getElementById('chips');
+const MAX_FILE_BYTES = 500_000;
 
 fetch('/api/info').then(r => r.json()).then(info => {
   document.getElementById('model').textContent = info.model + ' (local)';
 }).catch(() => {});
+
+function renderChips() {
+  chipsEl.textContent = '';
+  pending.forEach((a, i) => {
+    const chip = document.createElement('span');
+    chip.className = 'chip';
+    chip.textContent = '\u{1F4C4} ' + a.name + ' ';
+    const x = document.createElement('button');
+    x.textContent = '\u2715';
+    x.onclick = () => { pending.splice(i, 1); renderChips(); };
+    chip.appendChild(x);
+    chipsEl.appendChild(chip);
+  });
+}
+
+function addFiles(files) {
+  [...files].forEach(f => {
+    if (pending.length >= 5) { addMsg('error', '\u26a0 Max 5 attachments per message.'); return; }
+    if (f.size > MAX_FILE_BYTES) { addMsg('error', '\u26a0 ' + f.name + ' is too large (max ~500 KB of text).'); return; }
+    const reader = new FileReader();
+    reader.onload = () => { pending.push({name: f.name, content: String(reader.result)}); renderChips(); };
+    reader.readAsText(f);
+  });
+}
+
+document.getElementById('attach').onclick = () => fileInput.click();
+fileInput.onchange = () => { addFiles(fileInput.files); fileInput.value = ''; };
+
+const chatEl = document.getElementById('chat');
+chatEl.addEventListener('dragover', e => { e.preventDefault(); chatEl.classList.add('dragover'); });
+chatEl.addEventListener('dragleave', () => chatEl.classList.remove('dragover'));
+chatEl.addEventListener('drop', e => {
+  e.preventDefault();
+  chatEl.classList.remove('dragover');
+  if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
+});
 
 function renderText(div, text) {
   // Plain text plus ``` code blocks, built with DOM nodes (no innerHTML).
@@ -96,10 +147,14 @@ function resetChat() {
 
 async function send() {
   const text = input.value.trim();
-  if (!text || sendBtn.disabled) return;
+  if ((!text && !pending.length) || sendBtn.disabled) return;
+  const shown = text + (pending.length ? '\n\n' + pending.map(a => '\u{1F4CE} ' + a.name).join('\n') : '');
+  const attachments = pending.map(a => ({name: a.name, content: a.content}));
   input.value = '';
+  pending.length = 0;
+  renderChips();
   sendBtn.disabled = true;
-  addMsg('user', text);
+  addMsg('user', shown);
   const allowCmd = document.getElementById('allowCmd').checked;
   const allowWrite = document.getElementById('allowWrite').checked;
   let assistant = null;
@@ -116,7 +171,7 @@ async function send() {
     const res = await fetch('/api/chat', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({session_id: sessionId, message: text,
+      body: JSON.stringify({session_id: sessionId, message: text, attachments: attachments,
                             allow_commands: allowCmd, allow_writes: allowWrite}),
     });
     const reader = res.body.getReader();

@@ -110,6 +110,26 @@ class ServerTests(unittest.TestCase):
         self.assertIn("Still working", evs[0]["text"])
         self.assertEqual(events(self.post(message="   "))[0]["text"], "Empty message.")
 
+    def test_attachments_are_saved_and_mentioned(self):
+        self.fake.script = [text_reply("got it")]
+        events(self.post(message="", attachments=[{"name": "notes.txt", "content": "hello"}]))
+        updir = os.path.join(self.d, "uploads")
+        files = os.listdir(updir)
+        self.assertEqual(len(files), 1)
+        self.assertTrue(files[0].endswith("_notes.txt"))
+        with open(os.path.join(updir, files[0]), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "hello")
+        user_msg = [m for m in server.SESSIONS["s1"] if m["role"] == "user"][0]
+        self.assertIn("uploads/" + files[0], user_msg["content"])
+
+    def test_attachment_names_are_sanitized_and_capped(self):
+        self.fake.script = [text_reply("ok")]
+        many = [{"name": f"n{i}.txt", "content": "x"} for i in range(10)]
+        events(self.post(message="see this", attachments=[{"name": "../evil.sh", "content": "x"}] + many))
+        files = sorted(os.listdir(os.path.join(self.d, "uploads")))
+        self.assertEqual(len(files), 5)
+        self.assertFalse(any(".." in f or "/" in f for f in files))
+
     def test_reset_clears_memory(self):
         self.fake.script = [text_reply("x")]
         self.post()

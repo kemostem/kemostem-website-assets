@@ -60,6 +60,14 @@ for much faster replies (leave it out for models that don't support thinking).
 | `restrict_writes_to_workdir` | `true` | Refuse writes/edits outside the working folder |
 | `blocked_commands` | list | Shell commands that are always refused |
 
+## Attaching files (web UI)
+
+Click the 📎 button (or drag files onto the chat) to attach up to 5 text files per
+message. They are saved to `uploads/` inside the working folder and the assistant
+is told where they are, then reads them with its own `read_file` tool. Raw paste of
+text straight into the message box works too — the assistant just sees it in the
+message.
+
 ## What it can do
 
 | Tool | What it does | Permission? |

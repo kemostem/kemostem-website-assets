@@ -1,7 +1,9 @@
 """Local web UI server for mini-coder: serves static/index.html and a streaming chat API."""
 import os
 import queue
+import re
 import threading
+from datetime import datetime
 
 from flask import Flask, Response, request, send_from_directory
 import json
@@ -43,6 +45,33 @@ def info():
     return {"model": CONFIG["model"]}
 
 
+MAX_ATTACHMENTS = 5
+MAX_ATTACHMENT_CHARS = 200_000
+
+
+def _save_attachments(workdir, attachments):
+    """Save files attached from the web UI into <workdir>/uploads/ and return their paths."""
+    root = os.path.join(os.path.abspath(workdir), "uploads")
+    os.makedirs(root, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    saved = []
+    for att in (attachments or [])[:MAX_ATTACHMENTS]:
+        if not isinstance(att, dict):
+            continue
+        name = os.path.basename(str(att.get("name") or "file.txt"))
+        name = re.sub(r"[^A-Za-z0-9._-]", "_", name) or "file.txt"
+        content = att.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+        if len(content) > MAX_ATTACHMENT_CHARS:
+            content = content[:MAX_ATTACHMENT_CHARS] + "\n... (truncated)"
+        fname = f"{stamp}_{name}"
+        with open(os.path.join(root, fname), "w", encoding="utf-8") as fh:
+            fh.write(content)
+        saved.append(f"uploads/{fname}")
+    return saved
+
+
 @app.route("/api/chat", methods=["POST"])
 def chat():
     data = request.get_json(force=True)
@@ -50,6 +79,11 @@ def chat():
     message = (data.get("message") or "").strip()
     allow_commands = bool(data.get("allow_commands"))
     allow_writes = bool(data.get("allow_writes"))
+    saved = _save_attachments(CONFIG.get("workdir", "."), data.get("attachments"))
+    if saved:
+        note = ("[The user attached files, saved to: " + ", ".join(saved)
+                + ". Use read_file to view them before answering.]")
+        message = (message + "\n\n" + note) if message else note
     if not message:
         return sse_response(sse({"type": "error", "text": "Empty message."}))
 
