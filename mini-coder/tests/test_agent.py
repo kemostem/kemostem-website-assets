@@ -317,6 +317,23 @@ class AgentTests(unittest.TestCase):
         self.assertLessEqual(len(text), 100)
         self.assertIn("rules truncated", text)
 
+    def test_note_examples_are_loaded_into_system_prompt(self):
+        agent = self.make()
+        self.assertIn("NOTE EXAMPLES", agent.system_prompt)
+        self.assertIn("Bad notes", agent.system_prompt)
+
+    def test_note_examples_can_be_disabled_and_missing_files_are_ignored(self):
+        self.assertIs(A.load_note_examples({"note_examples_file": ""}), "")
+        self.assertIs(A.load_note_examples({"note_examples_file": "no-such.md"}), "")
+        agent = self.make(note_examples_file="")
+        self.assertNotIn("NOTE EXAMPLES", agent.system_prompt)
+
+    def test_huge_note_examples_are_truncated(self):
+        with mock.patch.object(A, "NOTE_EXAMPLES_MAX_CHARS", 100):
+            text = A.load_note_examples({"note_examples_file": "NOTE_EXAMPLES.md"})
+        self.assertLessEqual(len(text), 130)
+        self.assertIn("examples truncated", text)
+
     def compacting_agent(self, extra=4500, **cfg):
         """An agent whose budget leaves only `extra` chars of room beyond its own system prompt."""
         probe = self.make(num_ctx=16384, **cfg)
