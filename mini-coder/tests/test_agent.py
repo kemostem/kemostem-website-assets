@@ -159,12 +159,62 @@ class AgentTests(unittest.TestCase):
         self.assertIn("Edited", tool_msgs[1])
         self.assertIn("1: new", tool_msgs[2])
 
-    def test_tool_round_limit_message_is_delivered(self):
-        self.fake.script = [tool_reply("list_dir", {"path": "."}), tool_reply("list_dir", {"path": "src"})]
+    def test_tool_round_limit_ends_with_a_progress_summary(self):
+        self.fake.script = [tool_reply("list_dir", {"path": "."}), tool_reply("list_dir", {"path": "src"}),
+                            text_reply("So far: found src/, nothing changed yet.")]
         reply, new = self.ask(self.make(max_tool_rounds=2))
+        self.assertEqual(reply, "So far: found src/, nothing changed yet.")
+        self.assertIn("So far: found src/", "".join(self.deltas))
+        self.assertEqual(new[-1], {"role": "assistant", "content": reply})
+        # the wrap-up call must not offer tools
+        self.assertNotIn("tools", self.fake.requests[-1])
+        self.assertIn("Do not call any tools", self.fake.requests[-1]["messages"][-1]["content"])
+
+    def test_wrap_up_falls_back_to_limit_reply_on_error(self):
+        self.fake.script = [tool_reply("list_dir", {"path": "."}), error_reply(500, "boom")]
+        reply, _ = self.ask(self.make(max_tool_rounds=1))
         self.assertEqual(reply, A.LIMIT_REPLY)
-        self.assertEqual("".join(self.deltas), A.LIMIT_REPLY)
-        self.assertEqual(new[-1], {"role": "assistant", "content": A.LIMIT_REPLY})
+
+    def test_chunked_read_demands_a_note(self):
+        path = os.path.join(self.d, "big.py")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n" * 400)
+        agent = self.make()
+        result = agent._read_guard({"path": "big.py", "start_line": 1, "end_line": 100},
+                                   f"[big.py - lines 1-100 of 400]\n1: x")
+        self.assertIn("call remember now", result)
+        self.assertIn("lines=1-100", result)
+
+    def test_small_file_read_gets_no_note_demand(self):
+        result = self.make()._read_guard({"path": "s.py", "start_line": 1},
+                                         "[s.py - lines 1-5 of 5]\n1: x")
+        self.assertNotIn("remember", result)
+
+    def test_overlapping_reread_is_rejected(self):
+        agent = self.make()
+        first = agent._read_guard({"path": "big.py", "start_line": 1, "end_line": 100},
+                                  "[big.py - lines 1-100 of 400]\n1: x")
+        self.assertIn("call remember now", first)
+        second = agent._read_guard({"path": "big.py", "start_line": 70, "end_line": 170},
+                                   "[big.py - lines 70-170 of 400]\n70: x")
+        self.assertIn("You already read lines 1-100", second)
+        self.assertIn("Ranges already read this turn: 1-100", second)
+
+    def test_distinct_chunks_are_not_rejected(self):
+        agent = self.make()
+        agent._read_guard({"path": "big.py", "start_line": 1, "end_line": 100},
+                          "[big.py - lines 1-100 of 400]\n1: x")
+        second = agent._read_guard({"path": "big.py", "start_line": 101, "end_line": 200},
+                                   "[big.py - lines 101-200 of 400]\n101: x")
+        self.assertIn("lines 101-200", second)
+        self.assertNotIn("already read", second)
+
+    def test_repeated_read_past_end_is_shut_down(self):
+        agent = self.make()
+        first = agent._read_guard({"path": "s.py", "start_line": 900}, "File has only 970 lines.")
+        self.assertNotIn("Stop guessing", first)
+        second = agent._read_guard({"path": "s.py", "start_line": 1200}, "File has only 970 lines.")
+        self.assertIn("Stop guessing", second)
 
     def test_empty_reply_gets_a_fallback(self):
         self.fake.script = [text_reply("")]
