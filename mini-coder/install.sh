@@ -31,6 +31,6 @@ Setup complete! To run mini-coder:
   3. Web UI version:                   ./.venv/bin/python server.py
                                        then open http://localhost:7860
 
-Want smarter answers? Edit "model" in config.json, e.g. after: ollama pull qwen3-coder:30b
-(see README.md, "Choosing a model").
+Low on RAM? Edit "model" in config.json to qwen2.5-coder:3b after:
+ollama pull qwen2.5-coder:3b   (see README.md, "Choosing a model").
 DONE

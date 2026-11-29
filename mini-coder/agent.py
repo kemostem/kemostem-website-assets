@@ -8,7 +8,7 @@ import requests
 import tools as toolmod
 
 DEFAULTS = {
-    "model": "qwen2.5-coder:3b",
+    "model": "qwen3-coder:30b",   # MoE: ~19 GB RAM, ~3B active per token; set qwen2.5-coder:3b for low-RAM machines
     "ollama_url": "http://localhost:11434",
     "max_tool_rounds": 8,
     "workdir": ".",
