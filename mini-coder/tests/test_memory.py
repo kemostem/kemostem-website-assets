@@ -87,6 +87,32 @@ class MemoryTests(unittest.TestCase):
         stored = tools._read_notes(self.ctx)
         self.assertIn("…", stored[-1])
 
+    def test_stale_notes_warn_when_file_shrank(self):
+        path = os.path.join(self.tmp.name, "app.py")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n" * 970)
+        self._remember("Old section.", topic="app.py", lines="800-1157")
+        out = tools._recall(self.ctx, topic="app.py")
+        self.assertIn("file now has 970 lines", out)
+        self.assertIn("Warning", out)
+        self.assertIn("1157", out)
+
+    def test_fresh_notes_do_not_warn(self):
+        path = os.path.join(self.tmp.name, "app.py")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n" * 300)
+        self._remember("Current section.", topic="app.py", lines="101-200")
+        out = tools._recall(self.ctx, topic="app.py")
+        self.assertIn("file now has 300 lines", out)
+        self.assertNotIn("Warning", out)
+
+    def test_topic_recall_without_file_on_disk_does_not_warn(self):
+        self._remember("Orphan note.", topic="gone.py", lines="1-50")
+        out = tools._recall(self.ctx, topic="gone.py")
+        self.assertIn("Orphan note", out)
+        self.assertNotIn("Warning", out)
+        self.assertNotIn("file now has", out)
+
 
 if __name__ == "__main__":
     unittest.main()

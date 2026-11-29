@@ -402,6 +402,18 @@ def _take(items, limit):
     return out
 
 
+def _file_line_count(workdir, topic):
+    """Current line count of a noted file, or None when it can't be checked."""
+    path = os.path.join(workdir, str(topic).replace("\\", "/"))
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            return sum(1 for _ in fh)
+    except OSError:
+        return None
+
+
 def _render_note(line):
     """Human-readable note with a ready-to-use read_file hint for file sections."""
     topic, a, b, text = _parse_note(line)
@@ -429,12 +441,23 @@ def _recall(ctx, query="", topic=""):
         if not pairs:
             return f"(no notes saved for {topic!r})"
         pairs.sort(key=lambda x: (_parse_note(x[1])[1] or 0, x[0]))
+        actual = _file_line_count(ctx.workdir, want)
+        if actual is None:
+            actual = _file_line_count(ctx.workdir, _parse_note(pairs[0][1])[0])
         head = f"[{len(pairs)} notes for {topic}]"
+        if actual is not None:
+            head += f" (file now has {actual} lines)"
         rendered = [_render_note(l) for _, l in pairs]
         shown = _take(rendered, MAX_OUTPUT - len(head) - 10)
         body = "\n".join(shown)
         if len(shown) < len(rendered):
             body += f"\n... ({len(rendered) - len(shown)} more notes for this file not shown)"
+        if actual is not None:
+            max_end = max(_parse_note(l)[2] for _, l in pairs)
+            if max_end > actual:
+                body += (f"\n[Warning: these notes reference lines up to {max_end}, but "
+                         f"{topic} now has only {actual} lines - the file changed since "
+                         "they were written. Re-check with read_file before relying on them.]")
         return (head + "\n" + body).strip()
 
     # Mode 2: ranked search across all notes.
@@ -494,7 +517,8 @@ def _read_file(ctx, path, start_line=None, end_line=None):
     if total == 0:
         return "(empty file)"
     if start > total:
-        return f"File has only {total} lines."
+        return (f"File has only {total} lines. Re-read with start_line/end_line inside "
+                f"1-{total}, or use search_code to find the part you need.")
     end = min(end if end else start + READ_MAX_LINES - 1, total)
     out, used, last = [], 0, start - 1
     for i in range(start, end + 1):
