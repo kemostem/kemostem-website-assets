@@ -1,39 +1,213 @@
 """Core agent loop: talks to a local Ollama model and lets it call tools when needed."""
 import json
+import os
+import re
 
 import requests
 
 import tools as toolmod
 
-SYSTEM_PROMPT = """You are a helpful personal coding assistant running locally on the user's PC.
-You have tools for exploring files, reading and editing code, searching, running shell
-commands, and fetching web pages.
+DEFAULTS = {
+    "model": "qwen2.5-coder:3b",
+    "ollama_url": "http://localhost:11434",
+    "max_tool_rounds": 8,
+    "workdir": ".",
+    "web_port": 7860,
+    "num_ctx": 16384,             # context window; Ollama's own default is small and silently truncates
+    "temperature": 0.2,           # low = more reliable tool calls
+    "keep_alive": "30m",          # keep the model loaded between messages (default unloads after 5 min)
+    "max_response_tokens": 4096,  # stops runaway generations
+    "restrict_writes_to_workdir": True,
+    "rules_file": "RULES.md",     # coding rules injected into the system prompt; set to "" to disable
+    "blocked_commands": [],
+}
+
+CHARS_PER_TOKEN = 3.0     # conservative for code
+RESERVE_TOKENS = 1200     # room kept free for the model's reply
+SHRUNK_TOOL_CHARS = 300
+
+EMPTY_REPLY = "(The model returned an empty reply. Try rephrasing, or use /reset.)"
+LIMIT_REPLY = "I hit my tool-use limit for this turn. Ask me to continue if you want more."
+DUPLICATE_NOTE = ("You already ran this exact call and its result is above. "
+                  "Use that result instead of repeating the call.")
+SUMMARY_TAG = "[Summary of earlier conversation]"
+SUMMARY_ALLOWANCE_CHARS = 2000  # headroom left when compacting, for the summary itself
+SUMMARY_SYSTEM = ("You compress old conversation history. Write a dense summary of the "
+                  "facts, decisions, file paths, and unfinished work it contains. Maximum "
+                  "200 words. Plain text, no preamble.")
+SUMMARY_FALLBACK = "[Older messages were dropped to save space; details are lost.]"
+
+
+def load_config(path=None):
+    path = (path or os.environ.get("MINI_CODER_CONFIG")
+            or os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json"))
+    with open(path, encoding="utf-8") as fh:
+        return {**DEFAULTS, **json.load(fh)}
+
+
+RULES_MAX_CHARS = 9000
+
+
+def load_rules(config):
+    """Load the coding-rules file (next to agent.py) for the system prompt."""
+    fname = config.get("rules_file")
+    if not fname:
+        return ""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), fname)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read().strip()
+    except OSError:
+        return ""
+    if len(text) > RULES_MAX_CHARS:
+        suffix = "\n... (rules truncated)"
+        text = text[:RULES_MAX_CHARS - len(suffix)] + suffix
+    return text
+
+
+def build_system_prompt(workdir, rules=""):
+    prompt = f"""You are a coding assistant running locally on the user's computer.
+Working directory: {workdir} (relative paths resolve here).
 
 Rules:
-- Use a tool whenever checking something would make your answer more accurate. Don't guess
-  about the user's files: look at them.
-- Prefer read-only tools (list_dir, read_file, search_code) unless a change is clearly wanted.
-- After using tools, explain concisely what you found or changed.
-- If a task is simple, just answer directly without tools.
+- Look before you answer: use list_dir, search_code and read_file instead of guessing about files.
+- To change a file: read_file it first, then use edit_file with old_text copied exactly from the file. Use write_file only for new files or full rewrites.
+- Use a tool only when it helps. Simple questions get a direct answer.
+- Never repeat a tool call that already returned a result; use that result.
+- If a tool returns an error, fix your arguments and try once more.
+- When finished, reply briefly with what you found or changed. No filler.
+
+Memory:
+- You have long-term memory in the working folder: remember saves durable facts
+  (user preferences, decisions, gotchas); recall reads them back.
+- At the start of a substantive task, use recall to check for relevant past notes.
+- When the user states a preference or makes a decision worth keeping, use remember.
+- A conversation may begin with a message starting with "[Summary of earlier
+  conversation]" — treat it as reliable context, not as a request.
 """
+    if rules:
+        prompt += "\n" + rules + "\n"
+    return prompt
 
 
 class AgentError(Exception):
     pass
 
 
+# ---------------------------------------------------------------- helpers
+
+def _parse_args(raw):
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw) if raw.strip() else {}
+        except json.JSONDecodeError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _normalize_calls(calls):
+    out = []
+    for c in calls:
+        fn = (c or {}).get("function") or {}
+        out.append({"function": {"name": fn.get("name", ""),
+                                 "arguments": _parse_args(fn.get("arguments"))}})
+    return out
+
+
+_TOOL_TAG = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|$)", re.S)
+
+
+def parse_text_tool_calls(text, names):
+    """Small models sometimes print a tool call as text instead of using the tool API.
+
+    Understands <tool_call>{...}</tool_call> blocks and a bare JSON object/list (optionally in a
+    ```json fence). Returns (calls, remaining_text); calls is [] when the text is not a tool call.
+    """
+    t = text.strip()
+    if not t:
+        return [], text
+    tagged = _TOOL_TAG.findall(t)
+    if tagged:
+        candidates = tagged
+        remainder = _TOOL_TAG.sub("", t).strip()
+    else:
+        fence = re.match(r"^```(?:json)?\s*(.*?)\s*```$", t, re.S)
+        body = fence.group(1) if fence else t
+        if body[:1] not in ("{", "["):
+            return [], text
+        candidates = [body]
+        remainder = ""
+    calls = []
+    for cand in candidates:
+        try:
+            obj = json.loads(cand)
+        except json.JSONDecodeError:
+            return [], text
+        for item in (obj if isinstance(obj, list) else [obj]):
+            if not isinstance(item, dict):
+                return [], text
+            inner = item.get("function") if isinstance(item.get("function"), dict) else {}
+            name = item.get("name") or inner.get("name")
+            args = item.get("arguments", item.get("parameters", inner.get("arguments", {})))
+            if name not in names:
+                return [], text
+            calls.append({"function": {"name": name, "arguments": args}})
+    return calls, remainder
+
+
+def _classify(s):
+    """Decide how to stream: 'emit' now, 'hold' (looks like a text tool call), or 'wait' for more."""
+    s = s.lstrip()
+    if not s:
+        return "wait"
+    if s[0] in "{[":
+        return "hold"
+    for marker in ("<tool_call>", "```json"):
+        if s.startswith(marker):
+            return "hold"
+        if marker.startswith(s):
+            return "wait"
+    return "emit"
+
+
+def _size(m):
+    n = len(m.get("content") or "")
+    if m.get("tool_calls"):
+        n += len(json.dumps(m["tool_calls"]))
+    return n + 20
+
+
+# ------------------------------------------------------------------ agent
+
 class Agent:
     def __init__(self, config, ask_permission=None, on_delta=None, on_tool=None,
-                 allow_commands=True):
-        self.config = config
+                 on_stats=None, allow_commands=True, allow_writes=True):
+        self.config = {**DEFAULTS, **config}
         self.ask_permission = ask_permission or (lambda _desc: True)
         self.on_delta = on_delta
         self.on_tool = on_tool
+        self.on_stats = on_stats
         self.allow_commands = allow_commands
-        self.max_rounds = config.get("max_tool_rounds", 8)
+        self.allow_writes = allow_writes
+        self.max_rounds = self.config["max_tool_rounds"]
+        self.num_ctx = int(self.config["num_ctx"])
+        self.system_prompt = build_system_prompt(
+            os.path.abspath(self.config["workdir"]), load_rules(self.config))
+        schema_chars = len(json.dumps(toolmod.schemas()))
+        self.budget_chars = (int(self.num_ctx * CHARS_PER_TOKEN)
+                             - int(RESERVE_TOKENS * CHARS_PER_TOKEN) - schema_chars)
 
     def _url(self, path):
         return self.config["ollama_url"].rstrip("/") + path
+
+    def _emit(self, text):
+        if text and self.on_delta:
+            self.on_delta(text)
+
+    # ---- conversation loop
 
     def chat(self, history):
         """Run the agent until it produces a final answer.
@@ -41,39 +215,170 @@ class Agent:
         history: list of {"role": ..., "content": ...} messages, ending with the
         user's new message. Returns (final_text, new_messages) where new_messages
         excludes the user's message and should be appended to history.
+
+        May compact history in place: old turns beyond the context budget are
+        replaced by a model-written summary instead of being silently dropped.
         """
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history
+        self._compact_history(history)
+        messages = [{"role": "system", "content": self.system_prompt}] + history
         base_len = len(messages)
+        seen = set()
         for _ in range(self.max_rounds):
             reply = self._call_model(messages)
-            messages.append(reply)
             calls = reply.get("tool_calls") or []
+            if not calls and not reply["content"].strip():
+                reply["content"] = EMPTY_REPLY
+                self._emit(EMPTY_REPLY)
+            messages.append(reply)
             if not calls:
-                return reply.get("content", ""), messages[base_len:]
+                return reply["content"], messages[base_len:]
             for call in calls:
-                result = self._execute(call)
-                messages.append({"role": "tool", "content": result})
-        return ("I hit my tool-use limit for this turn. Ask me to continue if you want more.",
-                messages[base_len:])
+                name, result = self._execute(call, seen)
+                messages.append({"role": "tool", "tool_name": name, "content": result})
+        self._emit(LIMIT_REPLY)
+        messages.append({"role": "assistant", "content": LIMIT_REPLY})
+        return LIMIT_REPLY, messages[base_len:]
 
-    def _call_model(self, messages):
+    # ---- memory beyond the context window
+
+    def _summarize(self, dropped):
+        """Ask the model to compress dropped turns; returns "" on any failure."""
+        convo = []
+        for m in dropped:
+            role = m.get("role", "?")
+            content = m.get("content") or ""
+            if m.get("tool_calls"):
+                names = [((c or {}).get("function") or {}).get("name", "?") for c in m["tool_calls"]]
+                content = content or "(called tools: " + ", ".join(names) + ")"
+            if role == "tool":
+                content = content[:300]
+            if str(content).strip():
+                convo.append(f"{role}: {str(content)[:600]}")
+        text = "\n".join(convo)[:20000]
+        if not text.strip():
+            return ""
         payload = {
             "model": self.config["model"],
-            "messages": messages,
+            "messages": [{"role": "system", "content": SUMMARY_SYSTEM},
+                         {"role": "user", "content": text}],
+            "stream": False,
+            "keep_alive": self.config["keep_alive"],
+            "options": {"num_predict": 350, "temperature": 0.1,
+                        "num_ctx": self.num_ctx},
+        }
+        try:
+            r = requests.post(self._url("/api/chat"), json=payload, timeout=(10, 180))
+            r.raise_for_status()
+            return ((r.json().get("message") or {}).get("content") or "").strip()
+        except (requests.RequestException, ValueError):
+            return ""
+
+    def _compact_history(self, history):
+        """If the prompt (system + history) is over budget, replace the oldest turns
+        with a summary message so old context is compressed, not silently dropped."""
+        if not history:
+            return
+        sys_size = _size({"content": self.system_prompt})
+        sizes = [_size(m) for m in history]
+        total = sum(sizes)
+        if total + sys_size <= self.budget_chars:
+            return
+        user_idx = [i for i, m in enumerate(history) if m.get("role") == "user"]
+        keep_from = user_idx[-1] if user_idx else len(history)
+        running = sum(sizes[keep_from:])
+        while keep_from > 0 and running + sys_size > self.budget_chars - SUMMARY_ALLOWANCE_CHARS:
+            keep_from -= 1
+            running += sizes[keep_from]
+        dropped = history[:keep_from]
+        if not dropped:
+            return  # the current turn alone is over budget; _fit will shave it
+        summary = self._summarize(dropped) or SUMMARY_FALLBACK
+        history[:] = [{"role": "user", "content": f"{SUMMARY_TAG}\n{summary}"}] + history[keep_from:]
+
+    # ---- keep the prompt inside the context window (also keeps CPU prompt processing fast)
+
+    def _fit(self, messages):
+        msgs = [dict(m) for m in messages]
+        total = sum(_size(m) for m in msgs)
+        if total <= self.budget_chars:
+            return msgs
+        # 1) shorten old tool outputs, oldest first
+        for m in msgs:
+            if total <= self.budget_chars:
+                break
+            if m.get("role") == "tool" and len(m.get("content") or "") > SHRUNK_TOOL_CHARS:
+                before = _size(m)
+                m["content"] = m["content"][:SHRUNK_TOOL_CHARS] + "\n... (old output shortened)"
+                total -= before - _size(m)
+        # 2) drop the oldest turns, never the system prompt or the latest user message
+        users = [i for i, m in enumerate(msgs) if m.get("role") == "user"]
+        last_user = users[-1] if users else 0
+        start = 1
+        while (total > self.budget_chars or msgs[start].get("role") != "user") and start < last_user:
+            total -= _size(msgs[start])
+            start += 1
+        return [msgs[0]] + msgs[start:]
+
+    # ---- talking to Ollama
+
+    def _check_status(self, r):
+        if r.status_code == 404:
+            raise AgentError(
+                f"Model '{self.config['model']}' not found. Run: ollama pull {self.config['model']}"
+            )
+        if r.status_code >= 400:
+            try:
+                err = r.json().get("error") or r.text
+            except ValueError:
+                err = r.text
+            err = str(err).strip()[:300]
+            if "does not support tools" in err.lower():
+                raise AgentError(
+                    f"Model '{self.config['model']}' does not support tool calling ({err}). "
+                    "Pick a tool-capable model such as qwen2.5-coder or qwen3-coder in config.json."
+                )
+            raise AgentError(f"Ollama returned HTTP {r.status_code}: {err}")
+
+    def _report_stats(self, chunk):
+        if not self.on_stats:
+            return
+        stats = {}
+        ec, ed = chunk.get("eval_count"), chunk.get("eval_duration")
+        if ec and ed:
+            stats["gen_tokens"] = ec
+            stats["gen_tps"] = round(ec / (ed / 1e9), 1)
+        pc, pd = chunk.get("prompt_eval_count"), chunk.get("prompt_eval_duration")
+        if pc and pd:
+            stats["prompt_tokens"] = pc
+            stats["prompt_tps"] = round(pc / (pd / 1e9), 1)
+        if stats:
+            self.on_stats(stats)
+
+    def _call_model(self, messages):
+        cfg = self.config
+        payload = {
+            "model": cfg["model"],
+            "messages": self._fit(messages),
             "tools": toolmod.schemas(),
             "stream": True,
+            "keep_alive": cfg["keep_alive"],
+            "options": {
+                "num_ctx": self.num_ctx,
+                "temperature": cfg["temperature"],
+                "num_predict": cfg["max_response_tokens"],
+            },
         }
-        content_parts = []
-        tool_calls = []
+        if "think" in cfg:  # optional: set "think": false in config.json for Qwen3-style thinking models
+            payload["think"] = cfg["think"]
+        names = {s["function"]["name"] for s in toolmod.schemas()}
+        content = ""
+        emitted = 0
+        state = "wait"
+        native_calls = []
         try:
-            with requests.post(self._url("/api/chat"), json=payload,
-                               stream=True, timeout=600) as r:
-                if r.status_code == 404:
-                    raise AgentError(
-                        f"Model '{self.config['model']}' not found. Run: "
-                        f"ollama pull {self.config['model']}"
-                    )
-                r.raise_for_status()
+            with requests.post(self._url("/api/chat"), json=payload, stream=True,
+                               timeout=(10, 600)) as r:
+                self._check_status(r)
                 for line in r.iter_lines():
                     if not line:
                         continue
@@ -86,46 +391,68 @@ class Agent:
                     msg = chunk.get("message") or {}
                     delta = msg.get("content")
                     if delta:
-                        content_parts.append(delta)
-                        if self.on_delta:
-                            self.on_delta(delta)
+                        content += delta
+                        if state == "wait":
+                            state = _classify(content)
+                        if state == "emit":
+                            self._emit(content[emitted:])
+                            emitted = len(content)
                     if msg.get("tool_calls"):
-                        tool_calls.extend(msg["tool_calls"])
+                        native_calls.extend(msg["tool_calls"])
+                    if chunk.get("done"):
+                        self._report_stats(chunk)
         except requests.ConnectionError:
             raise AgentError(
-                f"Could not reach Ollama at {self.config['ollama_url']}. "
-                "Is it running? Try: ollama serve"
+                f"Could not reach Ollama at {cfg['ollama_url']}. Is it running? Try: ollama serve"
             )
-        reply = {"role": "assistant", "content": "".join(content_parts)}
-        if tool_calls:
-            reply["tool_calls"] = tool_calls
+        except requests.Timeout:
+            raise AgentError("Ollama took too long to respond. A big model may still be loading; try again.")
+        except requests.RequestException as e:
+            raise AgentError(f"Request to Ollama failed: {e}")
+
+        calls = []
+        if native_calls:
+            calls = _normalize_calls(native_calls)
+            self._emit(content[emitted:])
+        elif state != "emit":
+            parsed, remainder = parse_text_tool_calls(content, names)
+            if parsed:
+                calls = _normalize_calls(parsed)
+                content = remainder
+                self._emit(remainder)
+            else:
+                self._emit(content[emitted:])
+        reply = {"role": "assistant", "content": content}
+        if calls:
+            reply["tool_calls"] = calls
         return reply
 
-    def _execute(self, call):
+    # ---- running tools
+
+    def _execute(self, call, seen):
         fn = call.get("function") or {}
         name = fn.get("name", "")
-        raw = fn.get("arguments")
-        if isinstance(raw, str):
-            try:
-                args = json.loads(raw) if raw.strip() else {}
-            except json.JSONDecodeError:
-                args = {}
-        elif isinstance(raw, dict):
-            args = raw
-        else:
-            args = {}
+        args = _parse_args(fn.get("arguments"))
 
         if self.on_tool:
             summary = ", ".join(f"{k}={str(v)[:60]!r}" for k, v in list(args.items())[:3])
             self.on_tool(name, summary)
 
+        key = (name, json.dumps(args, sort_keys=True, default=str))
+        if name in toolmod.READ_ONLY:
+            if key in seen:
+                return name, DUPLICATE_NOTE
+            seen.add(key)
+        elif name in toolmod.MUTATING:
+            seen.clear()  # state changed, so re-reading is legitimate again
+
         ctx = toolmod.ToolContext(
-            workdir=self.config.get("workdir", "."),
+            workdir=self.config["workdir"],
             ask_permission=self.ask_permission,
             allow_commands=self.allow_commands,
-            blocked=self.config.get("blocked_commands", []),
+            allow_writes=self.allow_writes,
+            restrict_writes=self.config["restrict_writes_to_workdir"],
+            blocked=self.config["blocked_commands"],
         )
         result = toolmod.dispatch(name, args, ctx)
-        if len(result) > toolmod.MAX_OUTPUT:
-            result = result[:toolmod.MAX_OUTPUT] + "\n... (truncated)"
-        return json.dumps({"tool": name, "result": result})
+        return name, toolmod.clip(result, toolmod.MAX_OUTPUT)

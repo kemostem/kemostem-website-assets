@@ -10,7 +10,7 @@
   body { margin:0; font-family: system-ui, sans-serif; background:var(--bg); color:var(--text);
          display:flex; flex-direction:column; height:100vh; }
   header { display:flex; align-items:center; gap:12px; padding:10px 16px; background:var(--panel);
-           border-bottom:1px solid #2a3038; }
+           border-bottom:1px solid #2a3038; flex-wrap:wrap; }
   header h1 { font-size:15px; margin:0; font-weight:600; }
   header .badge { font-size:11px; color:var(--dim); }
   header .spacer { flex:1; }
@@ -20,6 +20,9 @@
   #chat { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:12px; }
   .msg { max-width:80%; padding:10px 14px; border-radius:10px; white-space:pre-wrap;
          word-wrap:break-word; line-height:1.5; font-size:14px; }
+  .msg pre { background:#0d1013; border:1px solid #2a3038; border-radius:6px; padding:8px 10px;
+             overflow-x:auto; margin:6px 0; white-space:pre; }
+  .msg code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:13px; }
   .user { align-self:flex-end; background:var(--accent); color:#fff; }
   .assistant { align-self:flex-start; background:var(--panel); }
   .tool { align-self:center; font-size:11px; color:var(--dim); background:#20262e;
@@ -33,34 +36,103 @@
   #send { background:var(--accent); color:#fff; border:none; border-radius:8px;
           padding:0 20px; cursor:pointer; font-size:14px; }
   #send:disabled { opacity:.5; cursor:default; }
+  #attach { background:#2a3038; color:var(--text); border:none; border-radius:8px;
+            cursor:pointer; font-size:16px; padding:0 14px; }
+  #chips { display:flex; flex-wrap:wrap; gap:6px; padding:0 16px; }
+  .chip { font-size:12px; background:#20262e; color:var(--text); border-radius:12px;
+          padding:4px 10px; display:flex; align-items:center; gap:6px; }
+  .chip button { background:none; border:none; color:var(--dim); cursor:pointer;
+                 padding:0; font-size:13px; }
+  #chat.dragover { outline:2px dashed var(--accent); outline-offset:-4px; }
 </style>
 </head>
 <body>
 <header>
-  <h1>mini-coder</h1><span class="badge" id="model"></span>
+  <h1>mini-coder</h1><span class="badge" id="model"></span><span class="badge" id="stats"></span>
   <div class="spacer"></div>
-  <label><input type="checkbox" id="allowCmd"> allow shell commands</label>
+  <label title="Lets the assistant run shell commands"><input type="checkbox" id="allowCmd"> shell commands</label>
+  <label title="Lets the assistant create and edit files in the working folder"><input type="checkbox" id="allowWrite"> file edits</label>
   <button onclick="resetChat()">New chat</button>
 </header>
 <div id="chat"></div>
+<div id="chips"></div>
 <div id="inputbar">
+  <button id="attach" title="Attach text files for the assistant to read">\u{1F4CE}</button>
   <textarea id="input" rows="1" placeholder="Ask about your code... (Enter to send, Shift+Enter for newline)"></textarea>
   <button id="send">Send</button>
+  <input type="file" id="fileInput" multiple hidden>
 </div>
 <script>
 const sessionId = Math.random().toString(36).slice(2);
 const chat = document.getElementById('chat');
 const input = document.getElementById('input');
 const sendBtn = document.getElementById('send');
+const statsEl = document.getElementById('stats');
+const pending = [];
+const fileInput = document.getElementById('fileInput');
+const chipsEl = document.getElementById('chips');
+const MAX_FILE_BYTES = 500_000;
 
 fetch('/api/info').then(r => r.json()).then(info => {
   document.getElementById('model').textContent = info.model + ' (local)';
 }).catch(() => {});
 
+function renderChips() {
+  chipsEl.textContent = '';
+  pending.forEach((a, i) => {
+    const chip = document.createElement('span');
+    chip.className = 'chip';
+    chip.textContent = '\u{1F4C4} ' + a.name + ' ';
+    const x = document.createElement('button');
+    x.textContent = '\u2715';
+    x.onclick = () => { pending.splice(i, 1); renderChips(); };
+    chip.appendChild(x);
+    chipsEl.appendChild(chip);
+  });
+}
+
+function addFiles(files) {
+  [...files].forEach(f => {
+    if (pending.length >= 5) { addMsg('error', '\u26a0 Max 5 attachments per message.'); return; }
+    if (f.size > MAX_FILE_BYTES) { addMsg('error', '\u26a0 ' + f.name + ' is too large (max ~500 KB of text).'); return; }
+    const reader = new FileReader();
+    reader.onload = () => { pending.push({name: f.name, content: String(reader.result)}); renderChips(); };
+    reader.readAsText(f);
+  });
+}
+
+document.getElementById('attach').onclick = () => fileInput.click();
+fileInput.onchange = () => { addFiles(fileInput.files); fileInput.value = ''; };
+
+const chatEl = document.getElementById('chat');
+chatEl.addEventListener('dragover', e => { e.preventDefault(); chatEl.classList.add('dragover'); });
+chatEl.addEventListener('dragleave', () => chatEl.classList.remove('dragover'));
+chatEl.addEventListener('drop', e => {
+  e.preventDefault();
+  chatEl.classList.remove('dragover');
+  if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
+});
+
+function renderText(div, text) {
+  // Plain text plus ``` code blocks, built with DOM nodes (no innerHTML).
+  div.textContent = '';
+  text.split('```').forEach((part, i) => {
+    if (i % 2 === 1) {
+      const pre = document.createElement('pre');
+      const code = document.createElement('code');
+      code.textContent = part.replace(/^[^\n]*\n/, '');
+      pre.appendChild(code);
+      div.appendChild(pre);
+    } else if (part) {
+      div.appendChild(document.createTextNode(part));
+    }
+  });
+}
+
 function addMsg(cls, text) {
   const div = document.createElement('div');
   div.className = 'msg ' + cls;
-  div.textContent = text;
+  renderText(div, text);
   chat.appendChild(div);
   chat.scrollTop = chat.scrollHeight;
   return div;
@@ -68,25 +140,39 @@ function addMsg(cls, text) {
 
 function resetChat() {
   chat.innerHTML = '';
+  statsEl.textContent = '';
   fetch('/api/reset', {method:'POST', headers:{'Content-Type':'application/json'},
                        body: JSON.stringify({session_id: sessionId})});
 }
 
 async function send() {
   const text = input.value.trim();
-  if (!text || sendBtn.disabled) return;
+  if ((!text && !pending.length) || sendBtn.disabled) return;
+  const shown = text + (pending.length ? '\n\n' + pending.map(a => '\u{1F4CE} ' + a.name).join('\n') : '');
+  const attachments = pending.map(a => ({name: a.name, content: a.content}));
   input.value = '';
+  pending.length = 0;
+  renderChips();
   sendBtn.disabled = true;
-  addMsg('user', text);
-  const allow = document.getElementById('allowCmd').checked;
-  const assistant = addMsg('assistant', '');
+  addMsg('user', shown);
+  const allowCmd = document.getElementById('allowCmd').checked;
+  const allowWrite = document.getElementById('allowWrite').checked;
+  let assistant = null;
   let acc = '';
+
+  function show(t) {
+    if (!assistant) { assistant = addMsg('assistant', ''); acc = ''; }
+    acc = t;
+    renderText(assistant, acc);
+    chat.scrollTop = chat.scrollHeight;
+  }
 
   try {
     const res = await fetch('/api/chat', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({session_id: sessionId, message: text, allow_commands: allow}),
+      body: JSON.stringify({session_id: sessionId, message: text, attachments: attachments,
+                            allow_commands: allowCmd, allow_writes: allowWrite}),
     });
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -98,16 +184,20 @@ async function send() {
       const parts = buf.split('\n\n');
       buf = parts.pop();
       for (const part of parts) {
-        if (!part.startsWith('data: ')) continue;
+        if (!part.startsWith('data: ')) continue;   // also skips ": ping" keep-alives
         const ev = JSON.parse(part.slice(6));
-        if (ev.type === 'delta') { acc += ev.text; assistant.textContent = acc;
-                                   chat.scrollTop = chat.scrollHeight; }
-        else if (ev.type === 'tool') {
-          const t = addMsg('tool', 'tool: ' + ev.name + '(' + ev.args + ')');
-          t.textContent = '🔧 ' + ev.name + ' ' + ev.args;
+        if (ev.type === 'delta') {
+          show((assistant ? acc : '') + ev.text);
+        } else if (ev.type === 'tool') {
+          assistant = null;                        // next text goes in a fresh bubble after the tool chip
+          addMsg('tool', '\u{1F527} ' + ev.name + ' ' + ev.args);
+        } else if (ev.type === 'stats') {
+          if (ev.gen_tps) statsEl.textContent = ev.gen_tps + ' tok/s';
+        } else if (ev.type === 'done') {
+          if (!assistant && ev.text) show(ev.text);
+        } else if (ev.type === 'error') {
+          addMsg('error', '⚠ ' + ev.text);
         }
-        else if (ev.type === 'done') { if (!acc) { acc = ev.text; assistant.textContent = acc; } }
-        else if (ev.type === 'error') { addMsg('error', '⚠ ' + ev.text); }
       }
     }
   } catch (e) {
