@@ -51,7 +51,7 @@ def load_config(path=None):
 
 
 RULES_MAX_CHARS = 9000
-NOTE_EXAMPLES_MAX_CHARS = 2600
+NOTE_EXAMPLES_MAX_CHARS = 3400
 
 
 def load_rules(config):
@@ -102,8 +102,9 @@ Rules:
 Memory:
 - You have long-term memory in the working folder: remember saves durable facts
   (user preferences, decisions, gotchas); recall searches them, best match first.
-- At the start of a substantive task, recall the task's topic first, then read only
-  the noted line ranges instead of whole files.
+- Before reading a file for a task, call recall with topic=<file path>: it returns
+  every saved section note for that file in line order, each with the exact
+  read_file range. Read just those ranges instead of the whole file.
 - When reading a long file in chunks (read_file start_line/end_line), call remember
   after each chunk with topic=<file path> and lines=<start>-<end>: one dense line
   about that section (key functions, ids, behaviours). Never one vague note for a
