@@ -159,12 +159,62 @@ class AgentTests(unittest.TestCase):
         self.assertIn("Edited", tool_msgs[1])
         self.assertIn("1: new", tool_msgs[2])
 
-    def test_tool_round_limit_message_is_delivered(self):
-        self.fake.script = [tool_reply("list_dir", {"path": "."}), tool_reply("list_dir", {"path": "src"})]
+    def test_tool_round_limit_ends_with_a_progress_summary(self):
+        self.fake.script = [tool_reply("list_dir", {"path": "."}), tool_reply("list_dir", {"path": "src"}),
+                            text_reply("So far: found src/, nothing changed yet.")]
         reply, new = self.ask(self.make(max_tool_rounds=2))
+        self.assertEqual(reply, "So far: found src/, nothing changed yet.")
+        self.assertIn("So far: found src/", "".join(self.deltas))
+        self.assertEqual(new[-1], {"role": "assistant", "content": reply})
+        # the wrap-up call must not offer tools
+        self.assertNotIn("tools", self.fake.requests[-1])
+        self.assertIn("Do not call any tools", self.fake.requests[-1]["messages"][-1]["content"])
+
+    def test_wrap_up_falls_back_to_limit_reply_on_error(self):
+        self.fake.script = [tool_reply("list_dir", {"path": "."}), error_reply(500, "boom")]
+        reply, _ = self.ask(self.make(max_tool_rounds=1))
         self.assertEqual(reply, A.LIMIT_REPLY)
-        self.assertEqual("".join(self.deltas), A.LIMIT_REPLY)
-        self.assertEqual(new[-1], {"role": "assistant", "content": A.LIMIT_REPLY})
+
+    def test_chunked_read_demands_a_note(self):
+        path = os.path.join(self.d, "big.py")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n" * 400)
+        agent = self.make()
+        result = agent._read_guard({"path": "big.py", "start_line": 1, "end_line": 100},
+                                   f"[big.py - lines 1-100 of 400]\n1: x")
+        self.assertIn("call remember now", result)
+        self.assertIn("lines=1-100", result)
+
+    def test_small_file_read_gets_no_note_demand(self):
+        result = self.make()._read_guard({"path": "s.py", "start_line": 1},
+                                         "[s.py - lines 1-5 of 5]\n1: x")
+        self.assertNotIn("remember", result)
+
+    def test_overlapping_reread_is_rejected(self):
+        agent = self.make()
+        first = agent._read_guard({"path": "big.py", "start_line": 1, "end_line": 100},
+                                  "[big.py - lines 1-100 of 400]\n1: x")
+        self.assertIn("call remember now", first)
+        second = agent._read_guard({"path": "big.py", "start_line": 70, "end_line": 170},
+                                   "[big.py - lines 70-170 of 400]\n70: x")
+        self.assertIn("You already read lines 1-100", second)
+        self.assertIn("Ranges already read this turn: 1-100", second)
+
+    def test_distinct_chunks_are_not_rejected(self):
+        agent = self.make()
+        agent._read_guard({"path": "big.py", "start_line": 1, "end_line": 100},
+                          "[big.py - lines 1-100 of 400]\n1: x")
+        second = agent._read_guard({"path": "big.py", "start_line": 101, "end_line": 200},
+                                   "[big.py - lines 101-200 of 400]\n101: x")
+        self.assertIn("lines 101-200", second)
+        self.assertNotIn("already read", second)
+
+    def test_repeated_read_past_end_is_shut_down(self):
+        agent = self.make()
+        first = agent._read_guard({"path": "s.py", "start_line": 900}, "File has only 970 lines.")
+        self.assertNotIn("Stop guessing", first)
+        second = agent._read_guard({"path": "s.py", "start_line": 1200}, "File has only 970 lines.")
+        self.assertIn("Stop guessing", second)
 
     def test_empty_reply_gets_a_fallback(self):
         self.fake.script = [text_reply("")]
@@ -333,6 +383,53 @@ class AgentTests(unittest.TestCase):
             text = A.load_note_examples({"note_examples_file": "NOTE_EXAMPLES.md"})
         self.assertLessEqual(len(text), 130)
         self.assertIn("examples truncated", text)
+
+    def test_note_examples_are_labelled_as_teaching_material(self):
+        agent = self.make()
+        self.assertIn("invented, not from the user's project", agent.system_prompt)
+
+    def test_system_prompt_marks_own_code_as_not_project_files(self):
+        agent = self.make()
+        self.assertIn("not part of the user's project", agent.system_prompt)
+        self.assertIn("agent.py", agent.system_prompt)
+
+    def test_ensure_workspace_moves_legacy_folders(self):
+        with tempfile.TemporaryDirectory() as prog:
+            for name in ("memory", "uploads", ".mini-coder"):
+                os.makedirs(os.path.join(prog, name))
+            with open(os.path.join(prog, "memory", "NOTES.md"), "w") as fh:
+                fh.write("- old note")
+            cfg = {"workdir": os.path.join(prog, "workspace")}
+            A.ensure_workspace(cfg, program_dir=prog)
+            self.assertTrue(os.path.isfile(os.path.join(prog, "workspace", "memory", "NOTES.md")))
+            self.assertTrue(os.path.isdir(os.path.join(prog, "workspace", "uploads")))
+            self.assertFalse(os.path.exists(os.path.join(prog, "memory")))
+
+    def test_ensure_workspace_never_clobbers_existing_data(self):
+        with tempfile.TemporaryDirectory() as prog:
+            os.makedirs(os.path.join(prog, "memory"))
+            with open(os.path.join(prog, "memory", "NOTES.md"), "w") as fh:
+                fh.write("- program note")
+            ws = os.path.join(prog, "workspace")
+            os.makedirs(os.path.join(ws, "memory"))
+            with open(os.path.join(ws, "memory", "NOTES.md"), "w") as fh:
+                fh.write("- workspace note")
+            A.ensure_workspace({"workdir": ws}, program_dir=prog)
+            with open(os.path.join(ws, "memory", "NOTES.md")) as fh:
+                self.assertIn("workspace note", fh.read())
+            self.assertTrue(os.path.isfile(os.path.join(prog, "memory", "NOTES.md")))
+
+    def test_ensure_workspace_leaves_external_projects_alone(self):
+        with tempfile.TemporaryDirectory() as prog, tempfile.TemporaryDirectory() as proj:
+            os.makedirs(os.path.join(prog, "memory"))
+            A.ensure_workspace({"workdir": proj}, program_dir=prog)
+            self.assertTrue(os.path.isdir(os.path.join(prog, "memory")))
+            self.assertFalse(os.path.exists(os.path.join(proj, "memory")))
+
+    def test_ensure_workspace_noop_when_agent_works_in_own_folder(self):
+        with tempfile.TemporaryDirectory() as prog:
+            A.ensure_workspace({"workdir": prog}, program_dir=prog)
+            self.assertFalse(os.path.exists(os.path.join(prog, "workspace")))
 
     def compacting_agent(self, extra=4500, **cfg):
         """An agent whose budget leaves only `extra` chars of room beyond its own system prompt."""

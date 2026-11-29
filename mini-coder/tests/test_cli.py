@@ -35,7 +35,7 @@ class CliTests(unittest.TestCase):
         out = self.run_cli("hi\nexit\n").stdout
         self.assertIn("Hello from the fake model", out)
         self.assertIn("25.0 tok/s", out)
-        self.assertIn("folder: .", out)
+        self.assertIn("folder: workspace", out)
 
     def test_project_dir_argument_and_permission_prompt(self):
         proj = os.path.join(self.d, "proj")
@@ -61,7 +61,7 @@ class CliTests(unittest.TestCase):
         self.fake.script = [text_reply("I like trains")]
         out = self.run_cli("remember this\nexit\n").stdout
         self.assertIn("I like trains", out)
-        hist_file = os.path.join(self.d, ".mini-coder", "history.json")
+        hist_file = os.path.join(self.d, "workspace", ".mini-coder", "history.json")
         self.assertTrue(os.path.isfile(hist_file))
         self.fake.script = [text_reply("still trains")]
         out = self.run_cli("what did I say?\nexit\n").stdout

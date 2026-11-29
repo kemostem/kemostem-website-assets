@@ -16,7 +16,8 @@ Everything stays on your machine. No API keys, no cloud.
 
 - Python 3.9+ (Linux/macOS; on Windows see the note below)
 - Ollama
-- RAM: ~3 GB for the default 3B model, ~19 GB for the recommended upgrade (32 GB machines are fine)
+- RAM: ~19 GB for the default `qwen3-coder:30b` (a 32 GB machine is comfortable). On smaller
+  machines set `"model": "qwen2.5-coder:3b"` in `config.json` — it needs only ~3 GB.
 
 ## Quickstart
 
@@ -28,7 +29,8 @@ Everything stays on your machine. No API keys, no cloud.
 
 The assistant works inside a **working folder**: for the CLI that is the folder you
 pass as an argument (or the one you launch from); for the web UI it is `"workdir"`
-in `config.json`. Files outside it can be read but not written (see Safety).
+in `config.json` — by default `workspace/` inside the mini-coder folder, so the agent
+never sees its own program files. Files outside it can be read but not written (see Safety).
 
 ## Choosing a model (speed vs. quality)
 
@@ -36,9 +38,9 @@ Change `"model"` in `config.json`, after running the matching `ollama pull`.
 
 | Model | Pull command | Size / RAM | Notes |
 |---|---|---|---|
-| `qwen2.5-coder:3b` (default) | `ollama pull qwen2.5-coder:3b` | ~2 GB | Fastest. Weakest at tool use and multi-step tasks. |
-| `qwen2.5-coder:7b` | `ollama pull qwen2.5-coder:7b` | ~5 GB | Noticeably better answers, roughly half the speed of 3b. |
-| `qwen3-coder:30b` | `ollama pull qwen3-coder:30b` | ~19 GB | **Best fit for a 32 GB machine.** A mixture-of-experts model: 30B parameters in total but only ~3B active per token, so it should generate at a speed closer to a small model than to a dense 30B. Reported as reliable at tool calling. Leaves ~13 GB for everything else, so close heavy apps. |
+| `qwen3-coder:30b` (default) | `ollama pull qwen3-coder:30b` | ~19 GB | **Best fit for a 32 GB machine.** A mixture-of-experts model: 30B parameters in total but only ~3B active per token, so it generates at a speed closer to a small model than to a dense 30B. Reported as reliable at tool calling. Leaves ~13 GB for everything else, so close heavy apps. |
+| `qwen2.5-coder:7b` | `ollama pull qwen2.5-coder:7b` | ~5 GB | Middle option for 8-16 GB machines: noticeably better answers than 3b, roughly half the speed of 3b. |
+| `qwen2.5-coder:3b` | `ollama pull qwen2.5-coder:3b` | ~2 GB | Fallback for small machines. Fastest, weakest at tool use and multi-step tasks. |
 
 Speeds depend heavily on your CPU. Run any model and look at the tok/s figure the
 app prints (CLI: under each reply, web UI: top bar) to see what you actually get.
@@ -50,7 +52,7 @@ for much faster replies (leave it out for models that don't support thinking).
 
 | Key | Default | What it does |
 |---|---|---|
-| `model` | `qwen2.5-coder:3b` | Which Ollama model to use |
+| `model` | `qwen3-coder:30b` | Which Ollama model to use |
 | `num_ctx` | `16384` | Context window in tokens. Bigger remembers more but is slower and uses more RAM. Ollama's own default is small and silently cuts off long prompts. |
 | `keep_alive` | `"30m"` | How long Ollama keeps the model loaded after a reply. Ollama's default of 5 min means a slow reload after a break. |
 | `temperature` | `0.2` | Lower = more reliable tool calls and code |
@@ -58,7 +60,7 @@ for much faster replies (leave it out for models that don't support thinking).
 | `memory_prompt_chars` | `1500` | How much of the newest long-term notes is placed in the system prompt automatically (0 = off). |
 | `note_examples_file` | `NOTE_EXAMPLES.md` | Good/bad note examples shown to the model so it writes useful memories; set to `""` to disable. |
 | `max_tool_rounds` | `8` | Max tool calls chained in one turn |
-| `workdir` | `"."` | Folder the web UI works in |
+| `workdir` | `"workspace"` | Folder the web UI works in. Keep it separate from the mini-coder folder itself, or the agent will mistake its own code for your project. |
 | `restrict_writes_to_workdir` | `true` | Refuse writes/edits outside the working folder |
 | `blocked_commands` | list | Shell commands that are always refused |
 
@@ -174,7 +176,7 @@ Install [Ollama for Windows](https://ollama.com/download), then instead of `inst
 ```powershell
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-ollama pull qwen2.5-coder:3b
+ollama pull qwen3-coder:30b
 python cli.py C:\path\to\project     # or: python server.py
 ```
 

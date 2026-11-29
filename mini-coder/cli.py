@@ -7,7 +7,7 @@ import json
 import os
 import sys
 
-from agent import Agent, AgentError, load_config
+from agent import Agent, AgentError, ensure_workspace, load_config
 import tools as toolmod
 
 
@@ -55,6 +55,7 @@ def main():
     config = load_config()
     if len(sys.argv) > 1:
         config["workdir"] = sys.argv[1]
+    ensure_workspace(config)
     print(f"mini-coder | model: {config['model']} (local via Ollama) | folder: {config['workdir']}")
     print("Type /tools for tool list, /reset to clear memory, exit to quit.\n")
 

@@ -8,10 +8,10 @@ import requests
 import tools as toolmod
 
 DEFAULTS = {
-    "model": "qwen2.5-coder:3b",
+    "model": "qwen3-coder:30b",   # MoE: ~19 GB RAM, ~3B active per token; set qwen2.5-coder:3b for low-RAM machines
     "ollama_url": "http://localhost:11434",
     "max_tool_rounds": 8,
-    "workdir": ".",
+    "workdir": "workspace",       # dedicated folder for the user's files; keeps the agent out of its own code
     "web_port": 7860,
     "num_ctx": 16384,             # context window; Ollama's own default is small and silently truncates
     "temperature": 0.2,           # low = more reliable tool calls
@@ -95,8 +95,15 @@ Rules:
 - Look before you answer: use list_dir, search_code and read_file instead of guessing about files.
 - To change a file: read_file it first, then use edit_file with old_text copied exactly from the file. Use write_file only for new files or full rewrites.
 - Use a tool only when it helps. Simple questions get a direct answer.
+- The assistant's own program files (agent.py, tools.py, server.py, cli.py,
+  config.json, RULES.md, NOTE_EXAMPLES.md, tests/, static/, install.sh, README.md)
+  are not part of the user's project; never read or cite them as project files.
 - Never repeat a tool call that already returned a result; use that result.
 - If a tool returns an error, fix your arguments and try once more.
+- Working method: read big files in chunks; after each chunk, remember one dense
+  note (topic=<file path>, lines=<start>-<end>) before reading on. Use the result
+  you already have instead of re-reading; never guess line numbers beyond a file's
+  real length.
 - When finished, reply briefly with what you found or changed. No filler.
 
 Memory:
@@ -117,10 +124,38 @@ Memory:
         prompt += ("\nLong-term notes saved so far (newest last; use recall to search older ones):\n"
                    + notes + "\n")
     if examples:
-        prompt += "\n" + examples + "\n"
+        prompt += ("\nNOTE-WRITING EXAMPLES (teaching material; the file names and facts "
+                   "in them are invented, not from the user's project):\n" + examples + "\n")
     if rules:
         prompt += "\n" + rules + "\n"
     return prompt
+
+
+def ensure_workspace(config, program_dir=None):
+    """Prepare the working folder and move legacy data into it once.
+
+    The agent used to work inside its own program folder by default, so it kept
+    finding its own code (agent.py, tools.py, ...) and treating it as the user's
+    project. The default workdir is now the dedicated workspace/ folder next to the
+    code; existing memory/, uploads/ and .mini-coder/ from the old layout are moved
+    there on first start. Only the standard layout is migrated - a workdir pointing
+    at some other project is left untouched.
+    """
+    workdir = os.path.abspath(config.get("workdir", "."))
+    program_dir = os.path.abspath(program_dir or os.path.dirname(os.path.abspath(__file__)))
+    if workdir == program_dir:
+        return
+    os.makedirs(workdir, exist_ok=True)
+    if workdir != os.path.join(program_dir, "workspace"):
+        return
+    for name in ("memory", "uploads", ".mini-coder"):
+        src = os.path.join(program_dir, name)
+        dst = os.path.join(workdir, name)
+        if os.path.isdir(src) and not os.path.exists(dst):
+            try:
+                os.replace(src, dst)
+            except OSError:
+                pass
 
 
 class AgentError(Exception):
@@ -224,6 +259,8 @@ class Agent:
         self.on_tool = on_tool
         self.on_stats = on_stats
         self.on_status = on_status
+        self._chunk_reads = {}    # per-turn read tracking (reset in chat())
+        self._eof_warned = set()
         self.allow_commands = allow_commands
         self.allow_writes = allow_writes
         self.max_rounds = self.config["max_tool_rounds"]
@@ -259,6 +296,8 @@ class Agent:
         messages = [{"role": "system", "content": self.system_prompt}] + history
         base_len = len(messages)
         seen = set()
+        self._chunk_reads = {}   # per-turn: path -> line ranges already read
+        self._eof_warned = set() # per-turn: files the model already read past the end of
         for _ in range(self.max_rounds):
             reply = self._call_model(messages)
             calls = reply.get("tool_calls") or []
@@ -271,9 +310,58 @@ class Agent:
             for call in calls:
                 name, result = self._execute(call, seen)
                 messages.append({"role": "tool", "tool_name": name, "content": result})
-        self._emit(LIMIT_REPLY)
-        messages.append({"role": "assistant", "content": LIMIT_REPLY})
-        return LIMIT_REPLY, messages[base_len:]
+        return self._wrap_up(messages, base_len)
+
+    # ---- make the model check its work instead of grinding on
+
+    _READ_HEADER = re.compile(r"^\[(.+) - lines (\d+)-(\d+) of (\d+)\]")
+    READ_OVERLAP_FRACTION = 0.25  # a re-read overlapping a prior read this much is a loop
+
+    def _read_guard(self, args, result):
+        """Enforce chunk discipline on big-file reads: reject re-reads of covered
+        ranges, demand a remember note after each chunk, and stop repeated reads
+        past the end of the file."""
+        m = self._READ_HEADER.match(result)
+        if not m:
+            if result.startswith("File has only"):
+                path = str(args.get("path") or "?")
+                if path in self._eof_warned:
+                    return (result + " Stop guessing ranges for this file: every "
+                            "start_line must be within its real length.")
+                self._eof_warned.add(path)
+            return result
+        path, a, b, total = m.group(1), int(m.group(2)), int(m.group(3)), int(m.group(4))
+        covered = self._chunk_reads.setdefault(path, [])
+        for pa, pb in covered:
+            overlap = min(b, pb) - max(a, pa) + 1
+            if overlap > 0 and overlap >= (b - a + 1) * self.READ_OVERLAP_FRACTION:
+                return ("You already read lines %d-%d of %s, which covers this range. "
+                        "Use that content or read a different range. Ranges already "
+                        "read this turn: %s." % (pa, pb, path,
+                                                 ", ".join(f"{x}-{y}" for x, y in covered)))
+        covered.append((a, b))
+        if total > 250:   # multi-chunk file: force note-taking between chunks
+            result += (f"\n[Required next step: call remember now with topic={path}, "
+                       f"lines={a}-{b} and one dense line about this section before "
+                       "reading anything else.]")
+        return result
+
+    def _wrap_up(self, messages, base_len):
+        """Tool limit reached: one final no-tools call so the turn ends with a real
+        summary of what was learned and what is left, not a dead end."""
+        self._status("Tool limit reached - summarizing progress...")
+        wrapped = messages + [{"role": "user", "content":
+            "Tool-use limit reached for this turn. Do not call any tools. Reply now "
+            "with a short summary of what you have learned or changed so far and "
+            "what is still unknown or left to do."}]
+        try:
+            reply = self._call_model(wrapped, allow_tools=False)
+        except AgentError:
+            reply = {"content": LIMIT_REPLY}
+        text = (reply.get("content") or "").strip() or LIMIT_REPLY
+        self._emit(text)
+        messages.append({"role": "assistant", "content": text})
+        return text, messages[base_len:]
 
     # ---- memory beyond the context window
 
@@ -393,9 +481,10 @@ class Agent:
             )
         if r.status_code >= 400:
             try:
-                err = r.json().get("error") or r.text
+                parsed = r.json()
             except ValueError:
-                err = r.text
+                parsed = None
+            err = (parsed.get("error") if isinstance(parsed, dict) else None) or r.text
             err = str(err).strip()[:300]
             if "does not support tools" in err.lower():
                 raise AgentError(
@@ -419,12 +508,11 @@ class Agent:
         if stats:
             self.on_stats(stats)
 
-    def _call_model(self, messages):
+    def _call_model(self, messages, allow_tools=True):
         cfg = self.config
         payload = {
             "model": cfg["model"],
             "messages": self._fit(messages),
-            "tools": toolmod.schemas(),
             "stream": True,
             "keep_alive": cfg["keep_alive"],
             "options": {
@@ -433,12 +521,14 @@ class Agent:
                 "num_predict": cfg["max_response_tokens"],
             },
         }
+        if allow_tools:
+            payload["tools"] = toolmod.schemas()
         if "think" in cfg:  # optional: set "think": false in config.json for Qwen3-style thinking models
             payload["think"] = cfg["think"]
         names = {s["function"]["name"] for s in toolmod.schemas()}
         content = ""
         emitted = 0
-        state = "wait"
+        state = "wait" if allow_tools else "emit"
         native_calls = []
         try:
             with requests.post(self._url("/api/chat"), json=payload, stream=True,
@@ -476,10 +566,10 @@ class Agent:
             raise AgentError(f"Request to Ollama failed: {e}")
 
         calls = []
-        if native_calls:
+        if native_calls and allow_tools:
             calls = _normalize_calls(native_calls)
             self._emit(content[emitted:])
-        elif state != "emit":
+        elif allow_tools and state != "emit":
             parsed, remainder = parse_text_tool_calls(content, names)
             if parsed:
                 calls = _normalize_calls(parsed)
@@ -520,4 +610,11 @@ class Agent:
             blocked=self.config["blocked_commands"],
         )
         result = toolmod.dispatch(name, args, ctx)
+        if name == "read_file":
+            result = self._read_guard(args, result)
+        elif name in toolmod.MUTATING:
+            if name == "run_command":
+                self._chunk_reads.clear()   # a command may change any file
+            else:
+                self._chunk_reads.pop(str(args.get("path") or ""), None)  # edited file: old ranges are stale
         return name, toolmod.clip(result, toolmod.MAX_OUTPUT)
