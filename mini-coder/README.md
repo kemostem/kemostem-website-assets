@@ -56,6 +56,7 @@ for much faster replies (leave it out for models that don't support thinking).
 | `temperature` | `0.2` | Lower = more reliable tool calls and code |
 | `max_response_tokens` | `4096` | Stops runaway/repeating generations |
 | `memory_prompt_chars` | `1500` | How much of the newest long-term notes is placed in the system prompt automatically (0 = off). |
+| `note_examples_file` | `NOTE_EXAMPLES.md` | Good/bad note examples shown to the model so it writes useful memories; set to `""` to disable. |
 | `max_tool_rounds` | `8` | Max tool calls chained in one turn |
 | `workdir` | `"."` | Folder the web UI works in |
 | `restrict_writes_to_workdir` | `true` | Refuse writes/edits outside the working folder |
@@ -76,7 +77,12 @@ Four layers, all on your disk:
    `memory/NOTES.md` in the working folder: preferences, decisions, gotchas.
    Unlimited size, survives restarts, and you can edit the file yourself. The newest
    notes are put in the system prompt automatically; `recall` with a query searches
-   all of them, best match first (filler words ignored). Duplicate notes are skipped.
+   all of them, best match first (filler words ignored, topic words weigh most).
+   Duplicate notes are skipped. Long files are memorized **in sections** — the agent
+   saves one note per chunk with its line range — and `recall` returns the exact
+   range to read, so a follow-up task reads one section instead of the whole file.
+   `NOTE_EXAMPLES.md` (next to the code) shows the model several good and bad note
+   examples; edit it to steer how it writes notes.
 4. **Session persistence** — conversations are saved automatically
    (CLI: `.mini-coder/history.json` in the project folder; web UI:
    `.mini-coder/sessions.json`) and resume on restart. `/reset` or "New chat"

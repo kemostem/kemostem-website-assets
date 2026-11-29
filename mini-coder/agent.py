@@ -19,6 +19,7 @@ DEFAULTS = {
     "max_response_tokens": 4096,  # stops runaway generations
     "restrict_writes_to_workdir": True,
     "rules_file": "RULES.md",     # coding rules injected into the system prompt; set to "" to disable
+    "note_examples_file": "NOTE_EXAMPLES.md",  # good/bad memory-note examples; set to "" to disable
     "memory_prompt_chars": 1500,  # newest long-term notes placed in the system prompt (0 = off)
     "blocked_commands": [],
 }
@@ -50,6 +51,7 @@ def load_config(path=None):
 
 
 RULES_MAX_CHARS = 9000
+NOTE_EXAMPLES_MAX_CHARS = 2600
 
 
 def load_rules(config):
@@ -69,7 +71,23 @@ def load_rules(config):
     return text
 
 
-def build_system_prompt(workdir, rules="", notes=""):
+def load_note_examples(config):
+    """Load the note-writing examples file (next to agent.py) for the system prompt."""
+    fname = config.get("note_examples_file")
+    if not fname:
+        return ""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), fname)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read().strip()
+    except OSError:
+        return ""
+    if len(text) > NOTE_EXAMPLES_MAX_CHARS:
+        text = text[:NOTE_EXAMPLES_MAX_CHARS] + "\n... (examples truncated)"
+    return text
+
+
+def build_system_prompt(workdir, rules="", notes="", examples=""):
     prompt = f"""You are a coding assistant running locally on the user's computer.
 Working directory: {workdir} (relative paths resolve here).
 
@@ -83,8 +101,13 @@ Rules:
 
 Memory:
 - You have long-term memory in the working folder: remember saves durable facts
-  (user preferences, decisions, gotchas); recall reads them back.
-- At the start of a substantive task, use recall to check for relevant past notes.
+  (user preferences, decisions, gotchas); recall searches them, best match first.
+- At the start of a substantive task, recall the task's topic first, then read only
+  the noted line ranges instead of whole files.
+- When reading a long file in chunks (read_file start_line/end_line), call remember
+  after each chunk with topic=<file path> and lines=<start>-<end>: one dense line
+  about that section (key functions, ids, behaviours). Never one vague note for a
+  whole file.
 - When the user states a preference or makes a decision worth keeping, use remember.
 - A conversation may begin with a message starting with "[Summary of earlier
   conversation]" — treat it as reliable context, not as a request.
@@ -92,6 +115,8 @@ Memory:
     if notes:
         prompt += ("\nLong-term notes saved so far (newest last; use recall to search older ones):\n"
                    + notes + "\n")
+    if examples:
+        prompt += "\n" + examples + "\n"
     if rules:
         prompt += "\n" + rules + "\n"
     return prompt
@@ -204,7 +229,8 @@ class Agent:
         self.num_ctx = int(self.config["num_ctx"])
         notes = toolmod.recent_notes(self.config["workdir"], int(self.config["memory_prompt_chars"] or 0))
         self.system_prompt = build_system_prompt(
-            os.path.abspath(self.config["workdir"]), load_rules(self.config), notes)
+            os.path.abspath(self.config["workdir"]), load_rules(self.config), notes,
+            load_note_examples(self.config))
         schema_chars = len(json.dumps(toolmod.schemas()))
         self.budget_chars = (int(self.num_ctx * CHARS_PER_TOKEN)
                              - int(RESERVE_TOKENS * CHARS_PER_TOKEN) - schema_chars)

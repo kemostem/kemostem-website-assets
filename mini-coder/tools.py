@@ -46,11 +46,16 @@ SCHEMAS = [
             "name": "remember",
             "description": ("Save a durable fact, decision, or preference to long-term memory "
                             "(survives new conversations). Use for user preferences, project "
-                            "decisions, and gotchas discovered the hard way."),
+                            "decisions, and gotchas discovered the hard way. When studying a long "
+                            "file in chunks, save ONE note per chunk: pass topic (the file path) "
+                            "and lines (e.g. '120-240') plus a dense line about that section's "
+                            "contents - never one vague note for a whole file."),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "note": {"type": "string", "description": "One self-contained fact or decision."},
+                    "topic": {"type": "string", "description": "Subject label, usually the file path (e.g. 'src/App.java') or an area ('java build')."},
+                    "lines": {"type": "string", "description": "Line range the note covers, e.g. '120-240'. Use when the note is about part of a file."},
                 },
                 "required": ["note"],
             },
@@ -60,12 +65,14 @@ SCHEMAS = [
         "type": "function",
         "function": {
             "name": "recall",
-            "description": ("Read long-term memory notes, optionally filtered by a query. "
-                            "Check this before substantive tasks so past decisions are respected."),
+            "description": ("Search long-term memory notes by topic, best matches first. "
+                            "Check this before substantive tasks so past decisions are respected. "
+                            "File-section notes come back with the exact line range to read, so "
+                            "you can read_file just that part instead of the whole file."),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Words to filter notes by; omit to read everything."},
+                    "query": {"type": "string", "description": "Words to filter notes by (topic words match hardest); omit to read the newest notes."},
                 },
             },
         },
@@ -244,17 +251,42 @@ def _note_text(line):
     return re.sub(r"^- \[[^\]]*\]\s*", "", line).strip()
 
 
-def _remember(ctx, note):
-    note = str(note).strip()
+NOTE_META_RE = re.compile(r"^\[([^\]]+)\]\s*(.*)$")
+NOTE_LINES_RE = re.compile(r"^(.*?)\s*·\s*lines (\d+)-(\d+)$")
+
+
+def _parse_note(line):
+    """Split a stored note into (topic, start_line, end_line, text). Old flat notes
+    have no topic and return ("", 0, 0, text)."""
+    text = _note_text(line)
+    m = NOTE_META_RE.match(text)
+    if not m:
+        return "", 0, 0, text
+    meta, body = m.group(1).strip(), m.group(2).strip()
+    lm = NOTE_LINES_RE.match(meta)
+    if lm:
+        return lm.group(1).strip(), int(lm.group(2)), int(lm.group(3)), body
+    return meta, 0, 0, body
+
+
+def _remember(ctx, note, topic="", lines=""):
+    note = " ".join(str(note).split())
     if not note:
         return "Nothing to remember."
-    note = " ".join(note.split())[:MEMORY_LINE_MAX]
-    if any(_note_text(l).lower() == note.lower() for l in _read_notes(ctx)):
+    topic = " ".join(str(topic or "").split())[:120]
+    m = re.match(r"^(\d+)\s*[-–]\s*(\d+)$", str(lines or "").strip())
+    prefix = ""
+    if m and int(m.group(2)) >= int(m.group(1)):
+        prefix = f"[{topic or 'file'} · lines {m.group(1)}-{m.group(2)}] "
+    elif topic:
+        prefix = f"[{topic}] "
+    note = note[:max(80, MEMORY_LINE_MAX - len(prefix))]
+    if any(_note_text(l).lower() == (prefix + note).lower() for l in _read_notes(ctx)):
         return f"Already remembered: {note[:100]}"
     os.makedirs(os.path.join(ctx.workdir, MEMORY_DIRNAME), exist_ok=True)
     stamp = time.strftime("%Y-%m-%d %H:%M")
     with open(_memory_path(ctx), "a", encoding="utf-8") as fh:
-        fh.write(f"- [{stamp}] {note}\n")
+        fh.write(f"- [{stamp}] {prefix}{note}\n")
     return f"Remembered: {note[:100]}"
 
 
@@ -289,13 +321,33 @@ def _query_tokens(query):
 
 
 def _score(line, tokens):
-    words = re.findall(r"\w+", line.lower())
+    text = _note_text(line)
+    words = re.findall(r"\w+", text.lower())
+    m = NOTE_META_RE.match(text)
+    meta_words = re.findall(r"\w+", m.group(1).lower()) if m else []
     score = 0
     for t in tokens:
         stem = t[:-1] if len(t) > 3 and t.endswith("s") else t
+        if any(w.startswith(stem) or (len(w) > 3 and t.startswith(w)) for w in meta_words):
+            score += 2
         if any(w.startswith(stem) or (len(w) > 3 and t.startswith(w)) for w in words):
             score += 1
     return score
+
+
+def _render_note(line):
+    """Human-readable note with a ready-to-use read_file hint for file sections."""
+    topic, a, b, text = _parse_note(line)
+    if a:
+        return (f"{topic} (lines {a}-{b}): {text}\n"
+                f"  -> read_file {topic} start_line={a} end_line={b}")
+    if topic:
+        return f"{topic}: {text}"
+    return "- " + text
+
+
+def _group_key(line):
+    return _parse_note(line)[0] or "\uffff"
 
 
 def _recall(ctx, query=""):
@@ -308,12 +360,13 @@ def _recall(ctx, query=""):
         hits = [x for x in scored if x[0] > 0]
         if not hits:
             return f"(no memory notes match {query!r})"
-        hits.sort(key=lambda x: (-x[0], -x[1]))          # best match first, newer wins ties
-        top = [l for _, _, l in hits[:RECALL_TOP]]
+        hits.sort(key=lambda x: (-x[0], _group_key(x[2]), -x[1]))   # best first; same topic together
+        top = [_render_note(l) for _, _, l in hits[:RECALL_TOP]]
         shown = _newest_within(top[::-1], MAX_OUTPUT - 120)[::-1]
         head = f"[{len(hits)} of {len(lines)} notes match; showing best {len(shown)}]"
     else:
-        shown = _newest_within(lines[-RECALL_RECENT:], MAX_OUTPUT - 120)
+        shown = _newest_within([_render_note(l) for l in lines[-RECALL_RECENT:]],
+                               MAX_OUTPUT - 120)
         head = (f"[{len(lines)} notes total; showing newest {len(shown)}. "
                 "Pass a query to search older ones]") if len(shown) < len(lines) else ""
     return (head + "\n" + "\n".join(shown)).strip()
