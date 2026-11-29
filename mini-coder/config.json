@@ -4,6 +4,11 @@
   "max_tool_rounds": 8,
   "workdir": ".",
   "web_port": 7860,
+  "num_ctx": 8192,
+  "temperature": 0.2,
+  "keep_alive": "30m",
+  "max_response_tokens": 4096,
+  "restrict_writes_to_workdir": true,
   "blocked_commands": [
     "rm -rf /",
     "rm -rf ~",

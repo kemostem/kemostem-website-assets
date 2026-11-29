@@ -1,30 +1,36 @@
 """Local web UI server for mini-coder: serves static/index.html and a streaming chat API."""
-import json
 import os
 import queue
 import threading
 
 from flask import Flask, Response, request, send_from_directory
+import json
 
-from agent import Agent, AgentError
+from agent import Agent, AgentError, load_config
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 app = Flask(__name__, static_folder=os.path.join(HERE, "static"))
 
 SESSIONS = {}
-
-
-def load_config():
-    with open(os.path.join(HERE, "config.json"), encoding="utf-8") as fh:
-        return json.load(fh)
-
+LOCKS = {}
+LOCKS_GUARD = threading.Lock()
 
 CONFIG = load_config()
 
 
+def _lock_for(sid):
+    with LOCKS_GUARD:
+        return LOCKS.setdefault(sid, threading.Lock())
+
+
 def sse(obj):
     return "data: " + json.dumps(obj) + "\n\n"
+
+
+def sse_response(body):
+    return Response(body, mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.route("/")
@@ -43,40 +49,59 @@ def chat():
     sid = str(data.get("session_id") or "default")
     message = (data.get("message") or "").strip()
     allow_commands = bool(data.get("allow_commands"))
+    allow_writes = bool(data.get("allow_writes"))
     if not message:
-        return Response(sse({"type": "error", "text": "Empty message."}),
-                        mimetype="text/event-stream")
+        return sse_response(sse({"type": "error", "text": "Empty message."}))
+
+    lock = _lock_for(sid)
+    if not lock.acquire(blocking=False):
+        return sse_response(sse({"type": "error", "text": "Still working on your previous message."}))
 
     history = SESSIONS.setdefault(sid, [])
     history.append({"role": "user", "content": message})
     q = queue.Queue()
 
     def worker():
+        result = ("error", "Unexpected error.")
         try:
             agent = Agent(
                 CONFIG,
-                ask_permission=lambda _d: True,
+                ask_permission=lambda _d: True,  # the UI checkboxes are the consent
                 allow_commands=allow_commands,
+                allow_writes=allow_writes,
                 on_delta=lambda d: q.put(("delta", d)),
                 on_tool=lambda n, a: q.put(("tool", (n, a))),
+                on_stats=lambda s: q.put(("stats", s)),
             )
             reply, new = agent.chat(history)
             history.extend(new)
-            q.put(("done", reply))
+            result = ("done", reply)
         except AgentError as e:
             history.pop()
-            q.put(("error", str(e)))
+            result = ("error", str(e))
+        except Exception as e:  # never leave the browser waiting forever
+            history.pop()
+            result = ("error", f"Unexpected error: {type(e).__name__}: {e}")
+        finally:
+            lock.release()
+        q.put(result)
 
     threading.Thread(target=worker, daemon=True).start()
 
     def generate():
         while True:
-            kind, payload = q.get()
+            try:
+                kind, payload = q.get(timeout=15)
+            except queue.Empty:
+                yield ": ping\n\n"  # keep the connection alive while a big model loads
+                continue
             if kind == "delta":
                 yield sse({"type": "delta", "text": payload})
             elif kind == "tool":
                 name, args = payload
                 yield sse({"type": "tool", "name": name, "args": args})
+            elif kind == "stats":
+                yield sse({"type": "stats", **payload})
             elif kind == "done":
                 yield sse({"type": "done", "text": payload})
                 break
@@ -84,7 +109,7 @@ def chat():
                 yield sse({"type": "error", "text": payload})
                 break
 
-    return Response(generate(), mimetype="text/event-stream")
+    return sse_response(generate())
 
 
 @app.route("/api/reset", methods=["POST"])
